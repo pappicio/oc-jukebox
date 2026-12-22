@@ -3,7 +3,7 @@ import json, math, re, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SPEED = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0        # >1: faster than real time
 P = dict(x=150., y=100., z=5., homed="", acc=20000., mcr=.5, z0=0., state="standby", idle="Ready")
-LOG, NOTES, ERR = [], [], []; GEAR = [[[2.4, 1.0]]]
+LOG, NOTES, ERR = [], [], []; GEAR = [[[2.4, 1.0]]]; BW = dict(x=100, y=120, z=100); FAIL = [0]; NOBW = [0]
 ahead = [0.0]; lock = threading.Lock()
 part = []
 def flush():
@@ -47,6 +47,11 @@ def run(script):
         elif l.startswith("G4"):
             flush(); t = float(l[4:]) / 1000; NOTES.append(dict(f=0, t=t, segs=[(0, 0, t)])); ahead[0] += t
         elif l == "M400": flush()
+        elif l == "M84": P["homed"] = ""
+        elif l.startswith("MCLIB_SET_BANDWIDTH"):
+            if script.split("\n")[0] != "M400" or part: ERR.append("bandwidth changed while moving")
+            if FAIL[0]: raise RuntimeError("firmware has no mclib_set_pi_scale")
+            BW[re.search("stepper_(.)", l)[1]] = int(re.search(r"PERCENT=(\d+)", l)[1])
         elif l.startswith("SET_VELOCITY_LIMIT"):
             P["acc"] = float(re.search(r"ACCEL=([\d.]+)", l)[1]); m = re.search(r"RATIO=([\d.]+)", l)
             if m: P["mcr"] = float(m[1])
@@ -57,9 +62,11 @@ class H(BaseHTTPRequestHandler):
     def out(self, o, c=200):
         b = json.dumps(o).encode(); self.send_response(c); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
-        if self.path == "/log": return self.out(dict(log=LOG, notes=NOTES, err=ERR, p=P))
+        if self.path == "/log": return self.out(dict(log=LOG, notes=NOTES, err=ERR, p=P, bw=BW))
         if self.path.startswith("/set?"):
             k, v = self.path[5:].split("=")
+            if k == "fail": FAIL[0] = int(v); return self.out({})
+            if k == "nobw": NOBW[0] = int(v); return self.out({})
             if k == "gear": GEAR[0] = json.loads(urllib.parse.unquote(v)); return self.out({})
             P[k] = float(v) if k in "xyz" else v; return self.out({})
         if self.path == "/clear": LOG.clear(); NOTES.clear(); ERR.clear(); return self.out({})
@@ -68,12 +75,14 @@ class H(BaseHTTPRequestHandler):
               "toolhead": {"homed_axes": P["homed"], "position": [P["x"], P["y"], P["z"], 0], "max_accel": P["acc"], "minimum_cruise_ratio": P["mcr"],
                            "axis_minimum": [-2, -5, -10, 0], "axis_maximum": [310, 260, 260, 0]}}
         if "configfile" in self.path:
-            s.update({"mclib stepper_x": {"run_current": 1.8}, "stepper_x": {"rotation_distance": 40.4, "full_steps_per_rotation": 200},
+            s.update({"mclib stepper_" + a: {"run_current": 1.8, **({} if NOBW[0] else {"current_bandwidth": 100 if a != "y" else 120})} for a in "xyz"}); s.update({ "stepper_x": {"rotation_distance": 40.4, "full_steps_per_rotation": 200},
                       "stepper_z": {"rotation_distance": 8.0, "full_steps_per_rotation": 200, "gear_ratio": GEAR[0], "x": 7},
                       "printer": {"max_z_velocity": 20.0, "max_z_accel": 300.0, "max_accel": 30000.0, "max_velocity": 600.0}, "pad": "z" * 400000}); st = {"configfile": {"settings": s}}
         self.out({"result": {"eventtime": 1.0, "status": st}})
     def do_POST(self):
         b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        with lock: run(b["script"])
+        try:
+            with lock: run(b["script"])
+        except RuntimeError as e: return self.out({"error": {"code": 400, "message": str(e)}}, 400)
         self.out({"result": "ok"})
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

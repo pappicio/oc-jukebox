@@ -25,13 +25,18 @@ Then open `http://<printer>:8794`.
 3. plays: each note is one straight move, consecutive notes turn by 90 degrees (squares), always inside
    X 50-220, Y 45-205 (Settings; X can never pass 245, because the tool docks are approached from X250).
    The bed plays the bass in the same moves, going up and down by a few mm, always between its lowered position and 30 mm below it
-4. at the end restores acceleration, minimum cruise ratio and the G-code state
+4. at the end restores acceleration, minimum cruise ratio and the G-code state, and turns the motors off (Settings)
 
 The pitch comes from the speed: `mm/s = Hz * rotation_distance / full_steps_per_rotation`, read from the live Klipper
 config. If a song would need more than the maximum speed it is played an octave lower.
 
 It stops by itself if a print starts, the motors are turned off or something else moves the head.
 Stop takes about 2-3 seconds: the moves already queued in Klipper are finished. For an emergency use the emergency stop.
+
+**Volume: Loud** sets the current bandwidth of the X, Y and Z motor drivers to 50% while playing
+(`MCLIB_SET_BANDWIDTH`, always at a standstill), which makes the steps easier to hear, and puts the configured value
+back at the end, after Stop, on errors, and at the next start if the daemon was killed. Printers without that command
+play at normal volume.
 
 ## Songs
 

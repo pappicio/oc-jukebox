@@ -43,7 +43,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.2.0"
+#define VERSION     "1.3.0"
 #define DATA_DIR    "/usr/data/opencreator/oc-jukebox-data"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
@@ -55,6 +55,8 @@
 #define MAX_REPLY   (8 * 1024 * 1024)
 #define CHUNK_S     1.0         /* music sent with each request */
 #define Z_ROOM      30.0        /* height of the space in which the bed plays */
+#define LOUD_PCT    50          /* current bandwidth of the motor drivers while playing: louder steps */
+#define RESTORE     "/tmp/oc-jukebox.restore"   /* G-code that puts the printer's own values back */
 #define EDGE_MM     15.0        /* the window always stays this far from the axis limits */
 #define X_HARD_MAX  245.0       /* tool docks: the head approaches them from X250 */
 
@@ -77,7 +79,7 @@ static pid_t g_child;
 
 static struct settings {
     double x_min, x_max, y_min, y_max;
-    int z_drop, accel, vmax, tempo, octave, home, bass, bass_oct;
+    int z_drop, accel, vmax, tempo, octave, home, bass, bass_oct, loud, motors_off;
     char moonraker[128], apikey[128];
 } S;
 
@@ -311,6 +313,8 @@ static void fix_settings(void)
     S.octave = (int)clampd(S.octave, -2, 2);
     S.home = !!S.home;
     S.bass = !!S.bass;
+    S.loud = !!S.loud;
+    S.motors_off = !!S.motors_off;
     S.bass_oct = (int)clampd(S.bass_oct, -1, 1);
 }
 
@@ -327,6 +331,8 @@ static void set_one(const char *k, const char *v)
     else if (!strcmp(k, "octave")) S.octave = (int)clampd(j_num(v, S.octave), -1e6, 1e6);
     else if (!strcmp(k, "home")) S.home = atoi(v);
     else if (!strcmp(k, "bass")) S.bass = atoi(v);
+    else if (!strcmp(k, "loud")) S.loud = atoi(v);
+    else if (!strcmp(k, "motors_off")) S.motors_off = atoi(v);
     else if (!strcmp(k, "bass_oct")) S.bass_oct = (int)clampd(j_num(v, S.bass_oct), -1e6, 1e6);
     else if (!strcmp(k, "moonraker")) snprintf(S.moonraker, sizeof S.moonraker, "%s", v);
     else if (!strcmp(k, "apikey") && strcmp(v, "********")) snprintf(S.apikey, sizeof S.apikey, "%s", v);
@@ -337,7 +343,7 @@ static void load_settings(void)
     char path[600], *d, *l, *save = NULL;
     memset(&S, 0, sizeof S);
     S.x_min = 50; S.x_max = 220; S.y_min = 45; S.y_max = 205;
-    S.z_drop = 50; S.accel = 8000; S.vmax = 320; S.tempo = 100; S.home = 1; S.bass = 1;
+    S.z_drop = 50; S.accel = 8000; S.vmax = 320; S.tempo = 100; S.home = 1; S.bass = 1; S.loud = 1; S.motors_off = 1;
     snprintf(path, sizeof path, "%s/settings.conf", g_data);
     if ((d = read_file(path, 8192, NULL))) {
         for (l = strtok_r(d, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
@@ -360,6 +366,7 @@ static int save_settings(void)
     b_fmt(&b, "x_min=%g\nx_max=%g\ny_min=%g\ny_max=%g\n", S.x_min, S.x_max, S.y_min, S.y_max);
     b_fmt(&b, "z_drop=%d\naccel=%d\nvmax=%d\ntempo=%d\noctave=%d\nhome=%d\nbass=%d\nbass_oct=%d\n", S.z_drop, S.accel, S.vmax, S.tempo,
           S.octave, S.home, S.bass, S.bass_oct);
+    b_fmt(&b, "loud=%d\nmotors_off=%d\n", S.loud, S.motors_off);
     b_fmt(&b, "moonraker=%s\napikey=%s\n", S.moonraker, S.apikey);
     snprintf(path, sizeof path, "%s/settings.conf", g_data);
     rc = write_file(path, b.s, b.n);
@@ -810,6 +817,7 @@ typedef struct {
     int k;          /* side of the square: +X +Y -X -Y */
     double old_accel, old_mcr;
     int prepared, print_started;
+    int bw[3];      /* configured current bandwidth of X, Y, Z in percent; 0 = not supported */
 } rig_t;
 
 static int query_state(const char *what, char **body, char *err, size_t esz)
@@ -997,9 +1005,54 @@ static double gear_of(const char *g)
     return odd ? 0 : gear;
 }
 
+/* Puts limits and motor bandwidth back, if RESTORE says that they were changed */
+static void restore(void)
+{
+    char err[160], *g = read_file(RESTORE, 1024, NULL);
+    if (!g)
+        return;
+    if (!gcode(g, 60, err, sizeof err))
+        logmsg("WARNING: limits not restored (restart Klipper to do it): %s", err);
+    else
+        logmsg("limits restored");
+    unlink(RESTORE);
+    free(g);
+}
+
+/* Louder motors. Always at a standstill (M400 in the same script); not available = play at normal volume. */
+static void loud(rig_t *r, const char *limits)
+{
+    char on[320] = "M400", off[512], err[160];
+    size_t a = 4, b = (size_t)snprintf(off, sizeof off, "%s", limits);
+    int i;
+    for (i = 0; i < 3; i++)
+        if (r->bw[i] > LOUD_PCT) {
+            a += (size_t)snprintf(on + a, sizeof on - a, "\nMCLIB_SET_BANDWIDTH STEPPER=stepper_%c PERCENT=%d", "xyz"[i],
+                                  LOUD_PCT);
+            b += (size_t)snprintf(off + b, sizeof off - b, "\nMCLIB_SET_BANDWIDTH STEPPER=stepper_%c PERCENT=%d",
+                                  "xyz"[i], r->bw[i]);
+        }
+    if (a == 4) {
+        logmsg("louder motors not supported here");
+        return;
+    }
+    if (write_file(RESTORE, off, b)) {      /* no way to undo it: don't do it */
+        logmsg("cannot write " RESTORE ": normal volume");
+        write_file(RESTORE, limits, strlen(limits));
+        return;
+    }
+    if (!gcode(on, 60, err, sizeof err)) {
+        logmsg("normal volume: %s", err);
+        /* some motors may have changed: only the bandwidth goes back, the song still needs its limits */
+        snprintf(on, sizeof on, "M400%s", off + strlen(limits));
+        gcode(on, 60, err, sizeof err);
+        write_file(RESTORE, limits, strlen(limits));
+    }
+}
+
 static int prepare(rig_t *r, char *err, size_t esz)
 {
-    char *js, idle[24], cmd[640];
+    char *js, idle[24], cmd[640], limits[160];
     const char *st, *cfg, *th;
     double z, zt, zmax;
     int homed, n;
@@ -1030,6 +1083,12 @@ static int prepare(rig_t *r, char *err, size_t esz)
         r->step_mm = rd > 0 && fs > 0 ? rd / fs : 0;
         r->accel = fmin(S.accel, j_num(j_get(j_get(cfg, "printer"), "max_accel"), S.accel));
         r->vmax = fmin(S.vmax, j_num(j_get(j_get(cfg, "printer"), "max_velocity"), S.vmax));
+        if (S.loud) {
+            static const char *M[] = { "mclib stepper_x", "mclib stepper_y", "mclib stepper_z" };
+            int i;
+            for (i = 0; i < 3; i++)
+                r->bw[i] = (int)clampd(j_num(j_get(j_get(cfg, M[i]), "current_bandwidth"), 0), 0, 400);
+        }
         if (S.bass) {
             const char *sz = j_get(cfg, "stepper_z"), *g = j_get(sz, "gear_ratio");
             double gear = gear_of(g);
@@ -1101,23 +1160,33 @@ static int prepare(rig_t *r, char *err, size_t esz)
                  "G1 X%.2f Y%.2f F6000\nM400\nSET_VELOCITY_LIMIT ACCEL=%.0f", zt, r->x, r->y, r->accel);
     if (r->old_mcr >= 0)
         snprintf(cmd + n, sizeof cmd - (size_t)n, " MINIMUM_CRUISE_RATIO=0");
+    n = snprintf(limits, sizeof limits, "M400\nSET_VELOCITY_LIMIT ACCEL=%.3f", r->old_accel);
+    if (r->old_mcr >= 0)
+        snprintf(limits + n, sizeof limits - (size_t)n, " MINIMUM_CRUISE_RATIO=%.4f", r->old_mcr);
+    if (write_file(RESTORE, limits, strlen(limits))) {
+        snprintf(err, esz, "cannot write " RESTORE);
+        return -1;
+    }
     r->prepared = 1;
-    return gcode(cmd, 120, err, esz) ? 0 : -1;
+    if (!gcode(cmd, 120, err, esz))
+        return -1;
+    if (S.loud)
+        loud(r, limits);
+    return 0;
 }
 
-static void cleanup(rig_t *r)
+/* off: also turn the motors off (only after a normal end or Stop) */
+static void cleanup(rig_t *r, int off)
 {
-    char cmd[256], err[160];
-    int n = 0;
+    char err[160];
     if (!r->prepared)
         return;
-    if (!r->print_started)      /* a print that just started keeps its own G-code state */
-        n = snprintf(cmd, sizeof cmd, "M400\nRESTORE_GCODE_STATE NAME=OC_JUKEBOX\n");
-    n += snprintf(cmd + n, sizeof cmd - (size_t)n, "SET_VELOCITY_LIMIT ACCEL=%.3f", r->old_accel);
-    if (r->old_mcr >= 0)
-        snprintf(cmd + n, sizeof cmd - (size_t)n, " MINIMUM_CRUISE_RATIO=%.4f", r->old_mcr);
-    if (!gcode(cmd, 60, err, sizeof err))
-        logmsg("WARNING: velocity limits not restored: %s", err);
+    /* a print that just started keeps its own G-code state */
+    if (!r->print_started && !gcode("M400\nRESTORE_GCODE_STATE NAME=OC_JUKEBOX", 60, err, sizeof err))
+        logmsg("G-code state not restored: %s", err);
+    restore();
+    if (off && !gcode("M84", 60, err, sizeof err))
+        logmsg("motors not turned off: %s", err);
 }
 
 static int play_song(rig_t *r, const char *id, char *err, size_t esz)
@@ -1219,7 +1288,7 @@ static void player(const char *first, int repeat)
             rc = -1;
     }
     sh->state = ST_STOPPING;
-    cleanup(&r);
+    cleanup(&r, rc >= 0 && S.motors_off);
     if (rc < 0) {
         snprintf(sh->error, sizeof sh->error, "%s", err);
         logmsg("stopped: %s", err);
@@ -1234,8 +1303,9 @@ static void reap(void)
     if (g_child && waitpid(g_child, &st, WNOHANG) == g_child) {
         g_child = 0;
         if (!WIFEXITED(st)) {
-            snprintf(sh->error, sizeof sh->error, "player crashed: restart Klipper to restore its limits");
+            snprintf(sh->error, sizeof sh->error, "the player crashed: music stopped");
             logmsg("player died, status %d", st);
+            restore();
         }
         sh->state = ST_IDLE;
     }
@@ -1590,7 +1660,7 @@ static void h_play(int fd, req_t *r)
 static void h_settings(int fd, req_t *r)
 {
     static const char *KEYS[] = { "x_min", "x_max", "y_min", "y_max", "z_drop", "accel", "vmax", "tempo", "octave",
-                                  "home", "bass", "bass_oct", "moonraker", "apikey", NULL };
+                                  "home", "bass", "bass_oct", "loud", "motors_off", "moonraker", "apikey", NULL };
     buf_t b = { 0 };
     if (!strcmp(r->method, "POST")) {
         char v[128];
@@ -1605,6 +1675,7 @@ static void h_settings(int fd, req_t *r)
         }
     }
     b_fmt(&b, "{\"ok\":true,\"x_min\":%g,\"x_max\":%g,\"y_min\":%g,\"y_max\":%g,", S.x_min, S.x_max, S.y_min, S.y_max);
+    b_fmt(&b, "\"loud\":%d,\"motors_off\":%d,", S.loud, S.motors_off);
     b_fmt(&b, "\"z_drop\":%d,\"accel\":%d,\"vmax\":%d,\"tempo\":%d,\"octave\":%d,\"home\":%d,\"bass\":%d,\"bass_oct\":%d,\"mode\":\"%s\",\"moonraker\":",
           S.z_drop, S.accel, S.vmax, S.tempo, S.octave, S.home, S.bass, S.bass_oct, is_tunneled() ? "tunneled" : "soc");
     b_json(&b, S.moonraker);
@@ -1709,6 +1780,7 @@ int main(int argc, char **argv)
         return 1;
     }
     logmsg("oc-jukebox " VERSION " on port %d, moonraker %s", g_port, moon_url());
+    restore();      /* a previous daemon was killed while playing */
     while (!g_stop) {
         struct pollfd pf = { g_srv, POLLIN, 0 };
         struct timeval tv = { 10, 0 };
