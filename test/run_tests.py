@@ -1,5 +1,5 @@
 """python3 test/run_tests.py <binary...>   (e.g. test/jb, or: qemu-mipsel-static test/ju-mips)"""
-import json, math, os, shutil, subprocess, sys, time, urllib.request, urllib.error
+import json, math, os, shutil, subprocess, sys, time, urllib.request, urllib.error, urllib.parse
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); W = R + "/test/work"; shutil.rmtree(W, 1); os.makedirs(W)
 fake = subprocess.Popen([sys.executable, R + "/test/fake_moonraker.py", "17199", "15"])
 env = dict(os.environ, OC_JUKEBOX_DATA=W, OC_MOONRAKER_URL="http://127.0.0.1:17199")
@@ -23,27 +23,45 @@ def wait(st):
         time.sleep(.03)
     raise SystemExit("never " + st)
 SEM = dict(c=0, d=2, e=4, f=5, g=7, a=9, b=11)
-def expect(r):
-    n, h, v = r.split(":"); h = dict(x.split("=") for x in h.split(",")); o = []
+def expect(r, bass=0):
+    n, h, *v = r.split(":"); v = v[bass]; h = dict(x.split("=") for x in h.split(",")); o = []
     for x in v.strip().split(","):
         dot = "." in x; x = x.replace(".", ""); i = 0
         while x[i].isdigit(): i += 1
-        dur = 4 / int(x[:i] or h["d"]) * (1.5 if dot else 1); c = x[i]; rest = x[i + 1:]; sh = rest.startswith("#"); oc = rest.lstrip("#") or h["o"]
+        dur = 4 / int(x[:i] or h["d"]) * (1.5 if dot else 1); c = x[i]; rest = x[i + 1:]; sh = rest.startswith("#"); oc = rest.lstrip("#") or (4 if bass else h["o"])
         o.append((0 if c == "p" else 440 * 2 ** ((12 * (int(oc) + 1) + SEM[c] + sh - 69) / 12), dur * 60 / int(h["b"])))
     return o
 try:
     songs = A("api/songs")[1]["songs"]; assert len(songs) == 6, songs
     for s in songs:
         F("clear"); assert A("api/play?id=" + s["id"], "")[0] == 200; st = idle(); assert not st["error"], st; l = F("log"); assert not l["err"], l["err"][:3]
-        exp = expect(s["rtttl"]); got = l["notes"]; i = 0
+        exp = expect(s["rtttl"]); bas = expect(s["rtttl"], 1); got = l["notes"]; i = 0
+        assert abs(sum(t for _, t in exp) - sum(t for _, t in bas)) < 1e-6, ("lengths", s["id"], sum(t for _, t in exp), sum(t for _, t in bas))
+        ends = []; e = 0
+        for f, t in bas: e += t; ends.append((e, f))
+        T0 = 0; hits = 0; worst = 0
         for f, t in exp:                                  # moves of one note add up to its length and pitch
             tot = 0
-            while i < len(got) and tot < t - .004:
-                assert abs(got[i][0] - f) < .5, (s["id"], i, got[i], f); tot += got[i][1]; i += 1
-            assert abs(tot - t) < .006, (s["id"], tot, t)
+            while i < len(got) and tot < t - .006:
+                g = got[i]; assert abs(g["f"] - f) < .5, (s["id"], i, g, f)
+                for bf, a, b in g["segs"]:                # the bed plays the right note at the right time
+                    m = T0 + tot + (a + b) / 2; want = next(x for e, x in ends if m < e); assert abs(bf - want) < .6, (s["id"], i, bf, want, m); hits += b - a if bf else 0
+                tot += g["t"]; i += 1
+            worst = max(worst, abs(tot - t)); assert abs(tot - t) < .006, (s["id"], tot, t); T0 += t
         assert i == len(got); assert l["log"][0] == "G28" and "G1 Z60.00 F600" in l["log"] and l["p"]["acc"] == 20000 and l["p"]["mcr"] == .5
+        assert abs(hits - sum(t for f, t in bas if f)) < .05, hits
         beats = sum(t for _, t in exp) * int(s["rtttl"].split("b=")[1].split(":")[0]) / 60
-        print("ok", s["id"], len(exp), "notes", round(sum(t for _, t in exp), 1), "s", round(beats, 2), "beats", "vmax", round(max(f for f, _ in exp) * .202))
+        print("ok", s["id"], len(exp), "notes", round(sum(t for _, t in exp), 1), "s", round(beats, 2), "beats", "vmax", round(max(f for f, _ in exp) * .202), "bass max %.1f mm/s" % (max(f for f, _ in bas) / 60), "worst time error %.1f ms" % (worst * 1000))
+    # bass: other gear formats, off, lower, bed already near the bottom, slow melody
+    def bassrun(q, z=None, gear=None):
+        A("api/settings", q + ("&home=0" if z else "&home=1")); F("set?gear=" + urllib.parse.quote(json.dumps(gear if gear is not None else [[2.4, 1.0]]), safe=""))
+        if z: F("set?homed=xyz"); F("set?z=%d" % z)
+        F("clear"); A("api/play?id=u-tu_scendi_dalle_stelle", ""); e = idle(); assert not e["error"], e; l = F("log"); assert not l["err"], l["err"][:4]
+        return max(x[0] for n in l["notes"] for x in n["segs"]), l
+    top = bassrun("bass=1&bass_oct=0")[0]; assert abs(top - 466.2) < 1, top
+    assert abs(bassrun("bass=1", gear="2.4:1")[0] - top) < 1 and abs(bassrun("bass_oct=-1")[0] - top / 2) < 1 and abs(bassrun("bass_oct=0", gear=[])[0] - 559.4) < 1
+    assert bassrun("bass=0")[0] == 0; l = bassrun("bass=1", z=248)[1]; assert "G1 Z220.00 F600" in l["log"]; bassrun("octave=-2&tempo=50"); bassrun("octave=1&tempo=200&bass_oct=1")
+    A("api/settings", "octave=0&tempo=100&bass=1&bass_oct=0&home=1"); F("set?gear=%5B%5B2.4,1.0%5D%5D"); print("ok bass options")
     # stop, next, repeat, double play
     A("api/play?id=u-jingle_bells&repeat=one", ""); wait("playing"); assert A("api/play?id=u-jingle_bells", "")[0] == 409; time.sleep(3)
     assert A("api/state")[1]["loop"] >= 1; A("api/next", ""); time.sleep(.6); assert A("api/state")[1]["song"] == "u-joy_to_the_world"
@@ -68,6 +86,6 @@ try:
     # daemon killed while playing: limits restored
     F("set?homed=xyz"); F("set?x=130"); F("set?z=80"); F("clear"); A("api/play?id=u-jingle_bells&repeat=all", ""); wait("playing"); assert "G28" not in F("log")["log"] and "G1 Z80.00 F600" in F("log")["log"]
     if os.path.exists("/proc/%d/status" % d.pid): print([x.strip() for x in open("/proc/%d/status" % d.pid) if x.startswith(("VmRSS", "RssAnon"))])
-    d.terminate(); assert d.wait(10) == 0; A2 = os.listdir(W + "/songs"); os.remove(W + "/songs/deck_the_halls.rtttl"); open(W + "/songs/jingle_bells.rtttl", "w").write("Mia:d=4,o=5,b=100:c"); d = subprocess.Popen(sys.argv[1:] + ["--dir", R, "--port", "18794"], env=env); time.sleep(1.5); assert len(os.listdir(W + "/songs")) == len(A2) - 1 and open(W + "/songs/jingle_bells.rtttl").read().startswith("Mia"); print("ok seed once"); assert F("log")["p"]["acc"] == 20000; print("ok shutdown\nALL TESTS PASSED")
+    d.terminate(); assert d.wait(10) == 0; A2 = os.listdir(W + "/songs"); os.remove(W + "/songs/deck_the_halls.rtttl"); open(W + "/songs/jingle_bells.rtttl", "w").write("Mia:d=4,o=5,b=100:c"); d = subprocess.Popen(sys.argv[1:] + ["--dir", R, "--port", "18794"], env=env); time.sleep(1.5); assert len(os.listdir(W + "/songs")) == len(A2) - 1 and open(W + "/songs/jingle_bells.rtttl").read().startswith("Mia"); print("ok seed once"); d.terminate(); d.wait(10); orig = open(R + "/songs/astro_del_ciel.rtttl").read(); open(W + "/songs/astro_del_ciel.rtttl", "w").write(":".join(orig.split(":")[:3]) + "\n"); open(W + "/included.txt", "w").write("".join(x + "\n" for x in os.listdir(R + "/songs"))); d = subprocess.Popen(sys.argv[1:] + ["--dir", R, "--port", "18794"], env=env); time.sleep(1.5); assert open(W + "/songs/astro_del_ciel.rtttl").read() == orig and open(W + "/songs/jingle_bells.rtttl").read().startswith("Mia") and not os.path.exists(W + "/songs/deck_the_halls.rtttl"); print("ok upgrade from 1.1.0"); assert F("log")["p"]["acc"] == 20000; print("ok shutdown\nALL TESTS PASSED")
 finally:
     d.kill(); fake.kill()

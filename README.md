@@ -1,6 +1,6 @@
 # OpenCreator Jukebox (oc-jukebox)
 
-Plays melodies with the X/Y motors of the **Flashforge Creator 5 / 5 Pro** running OpenCreator.
+Plays melodies with the X/Y motors, and a bass line with the bed (Z motor), of the **Flashforge Creator 5 / 5 Pro** running OpenCreator.
 Native C daemon with a web page on port **8794** (Italian / English). No extra packages.
 
 Included, all traditional or public-domain tunes: Jingle Bells, Tu scendi dalle stelle, Astro del ciel (Silent Night),
@@ -23,7 +23,8 @@ Then open `http://<printer>:8794`.
 1. checks that the printer is not printing or busy
 2. `G28`, then lowers the bed by 50 mm and moves to the center of the window
 3. plays: each note is one straight move, consecutive notes turn by 90 degrees (squares), always inside
-   X 50-220, Y 45-205 (Settings; X can never pass 245, because the tool docks are approached from X250)
+   X 50-220, Y 45-205 (Settings; X can never pass 245, because the tool docks are approached from X250).
+   The bed plays the bass in the same moves, going up and down by a few mm, always between its lowered position and 30 mm below it
 4. at the end restores acceleration, minimum cruise ratio and the G-code state
 
 The pitch comes from the speed: `mm/s = Hz * rotation_distance / full_steps_per_rotation`, read from the live Klipper
@@ -34,7 +35,9 @@ Stop takes about 2-3 seconds: the moves already queued in Klipper are finished. 
 
 ## Songs
 
-RTTTL text, one song per line: `Name:d=4,o=5,b=120:c,8d,e.,p,2c6`. Import, edit, export and delete them from the page.
+RTTTL text, one song per line: `Name:d=4,o=5,b=120:c,8d,e.,p,2c6`. An optional fourth part is the bass for the bed:
+`Name:d=4,o=5,b=120:c,e,g,c6:2c,2g` (same default length, octave 4 when not written; C4-B4 sounds best).
+Bass can be turned off, or moved by an octave, at the top of the page. Import, edit, export and delete them from the page.
 All songs and settings live outside the plugin, in `/usr/data/opencreator/oc-jukebox-data/` (`songs/*.rtttl`,
 `settings.conf`), and survive updates and uninstall. The included songs are copied there once each: if you change or
 delete one, it does not come back.

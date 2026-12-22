@@ -5,6 +5,9 @@
  * On CoreXY a move along X or along Y turns both motors at the same speed, so every note is one
  * straight move; consecutive notes turn by 90 degrees and draw squares inside a safe window.
  *
+ * The bed is the second voice: its motor plays the bass with moves of a few mm, in the same G1 as
+ * the melody, so that Klipper keeps the two voices together.
+ *
  *   - one small process serves the page (web/index.html) and the API
  *   - a song runs in a forked child, which streams G-code to Moonraker in chunks of about 1 s;
  *     when it ends, all its memory goes back to the system
@@ -40,7 +43,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.1.0"
+#define VERSION     "1.2.0"
 #define DATA_DIR    "/usr/data/opencreator/oc-jukebox-data"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
@@ -51,6 +54,7 @@
 #define MAX_SONGS   300
 #define MAX_REPLY   (8 * 1024 * 1024)
 #define CHUNK_S     1.0         /* music sent with each request */
+#define Z_ROOM      30.0        /* height of the space in which the bed plays */
 #define EDGE_MM     15.0        /* the window always stays this far from the axis limits */
 #define X_HARD_MAX  245.0       /* tool docks: the head approaches them from X250 */
 
@@ -73,7 +77,7 @@ static pid_t g_child;
 
 static struct settings {
     double x_min, x_max, y_min, y_max;
-    int z_drop, accel, vmax, tempo, octave, home;
+    int z_drop, accel, vmax, tempo, octave, home, bass, bass_oct;
     char moonraker[128], apikey[128];
 } S;
 
@@ -306,6 +310,8 @@ static void fix_settings(void)
     S.tempo = (int)clampd(S.tempo, 50, 200);
     S.octave = (int)clampd(S.octave, -2, 2);
     S.home = !!S.home;
+    S.bass = !!S.bass;
+    S.bass_oct = (int)clampd(S.bass_oct, -1, 1);
 }
 
 static void set_one(const char *k, const char *v)
@@ -320,6 +326,8 @@ static void set_one(const char *k, const char *v)
     else if (!strcmp(k, "tempo")) S.tempo = (int)clampd(j_num(v, S.tempo), -1e6, 1e6);
     else if (!strcmp(k, "octave")) S.octave = (int)clampd(j_num(v, S.octave), -1e6, 1e6);
     else if (!strcmp(k, "home")) S.home = atoi(v);
+    else if (!strcmp(k, "bass")) S.bass = atoi(v);
+    else if (!strcmp(k, "bass_oct")) S.bass_oct = (int)clampd(j_num(v, S.bass_oct), -1e6, 1e6);
     else if (!strcmp(k, "moonraker")) snprintf(S.moonraker, sizeof S.moonraker, "%s", v);
     else if (!strcmp(k, "apikey") && strcmp(v, "********")) snprintf(S.apikey, sizeof S.apikey, "%s", v);
 }
@@ -329,7 +337,7 @@ static void load_settings(void)
     char path[600], *d, *l, *save = NULL;
     memset(&S, 0, sizeof S);
     S.x_min = 50; S.x_max = 220; S.y_min = 45; S.y_max = 205;
-    S.z_drop = 50; S.accel = 8000; S.vmax = 320; S.tempo = 100; S.home = 1;
+    S.z_drop = 50; S.accel = 8000; S.vmax = 320; S.tempo = 100; S.home = 1; S.bass = 1;
     snprintf(path, sizeof path, "%s/settings.conf", g_data);
     if ((d = read_file(path, 8192, NULL))) {
         for (l = strtok_r(d, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
@@ -350,8 +358,8 @@ static int save_settings(void)
     buf_t b = { 0 };
     int rc;
     b_fmt(&b, "x_min=%g\nx_max=%g\ny_min=%g\ny_max=%g\n", S.x_min, S.x_max, S.y_min, S.y_max);
-    b_fmt(&b, "z_drop=%d\naccel=%d\nvmax=%d\ntempo=%d\noctave=%d\nhome=%d\n", S.z_drop, S.accel, S.vmax, S.tempo,
-          S.octave, S.home);
+    b_fmt(&b, "z_drop=%d\naccel=%d\nvmax=%d\ntempo=%d\noctave=%d\nhome=%d\nbass=%d\nbass_oct=%d\n", S.z_drop, S.accel, S.vmax, S.tempo,
+          S.octave, S.home, S.bass, S.bass_oct);
     b_fmt(&b, "moonraker=%s\napikey=%s\n", S.moonraker, S.apikey);
     snprintf(path, sizeof path, "%s/settings.conf", g_data);
     rc = write_file(path, b.s, b.n);
@@ -497,13 +505,76 @@ static int gcode(const char *script, int timeout_s, char *err, size_t esz)
 /* ---- RTTTL ----------------------------------------------------------------------- */
 
 typedef struct { short midi; float beats; } note_t;     /* midi < 0: rest; beats in quarters */
-typedef struct { char name[128]; int bpm, n; note_t *v; } song_t;
+typedef struct { char name[128]; int bpm, n, bn; note_t *v, *bass; } song_t;
 
-static int parse_rtttl(const char *src, song_t *s, char *err, size_t esz)
+static void song_free(song_t *s)
+{
+    free(s->v);
+    free(s->bass);
+    s->v = s->bass = NULL;
+}
+
+/* Notes up to end, default length d and octave o. Returns the number of notes, or -1 (message in err). */
+static int parse_notes(const char *p, const char *end, int d, int o, const char *what, note_t **out, char *err, size_t esz)
 {
     static const signed char SEMI[] = { 9, 11, 0, 2, 4, 5, 7, 11 };    /* a b c d e f g h */
-    const char *p = src, *c1, *c2;
-    int d = 4, o = 6, b = 63, any = 0;
+    note_t *v = malloc(MAX_NOTES * sizeof *v), *w;
+    int n = 0, any = 0;
+
+    if (!v)
+        abort();
+    while (p < end) {
+        int dur = d, oct = o, dots = 0, semi, c;
+        if (isspace((unsigned char)*p) || *p == ',') {
+            p++;
+            continue;
+        }
+        if (isdigit((unsigned char)*p))
+            dur = (int)strtol(p, (char **)&p, 10);
+        c = tolower((unsigned char)*p);
+        if ((dur != 1 && dur != 2 && dur != 4 && dur != 8 && dur != 16 && dur != 32) ||
+            !((c >= 'a' && c <= 'h') || c == 'p')) {
+            snprintf(err, esz, "%s: note %d not valid near '%.8s'", what, n + 1, p);
+            goto bad;
+        }
+        semi = c == 'p' ? -1 : SEMI[c - 'a'];
+        p++;
+        if (*p == '#') {
+            semi += semi >= 0;
+            p++;
+        }
+        if (*p == '.') { dots = 1; p++; }
+        if (isdigit((unsigned char)*p))
+            oct = *p++ - '0';
+        if (*p == '.') { dots = 1; p++; }
+        if ((p < end && *p != ',' && !isspace((unsigned char)*p)) || oct < 2 || oct > 8) {
+            snprintf(err, esz, "%s: note %d not valid near '%.8s'", what, n + 1, p);
+            goto bad;
+        }
+        if (n == MAX_NOTES) {
+            snprintf(err, esz, "%s: too many notes (max %d)", what, MAX_NOTES);
+            goto bad;
+        }
+        v[n].midi = (short)(semi < 0 ? -1 : 12 * (oct + 1) + semi);
+        v[n++].beats = (float)(4.0 / dur * (dots ? 1.5 : 1));
+        any |= semi >= 0;
+    }
+    if (any) {
+        w = realloc(v, (size_t)n * sizeof *v);
+        *out = w ? w : v;
+        return n;
+    }
+    snprintf(err, esz, "%s: no notes", what);
+bad:
+    free(v);
+    return -1;
+}
+
+/* RTTTL, plus an optional fourth part: the bass for the bed (name:header:melody:bass, octave 4 if not given) */
+static int parse_rtttl(const char *src, song_t *s, char *err, size_t esz)
+{
+    const char *p = src, *c1, *c2, *c3, *end;
+    int d = 4, o = 6, b = 63;
     size_t n;
 
     memset(s, 0, sizeof *s);
@@ -541,52 +612,19 @@ static int parse_rtttl(const char *src, song_t *s, char *err, size_t esz)
         return -1;
     }
     s->bpm = b;
-    s->v = malloc(MAX_NOTES * sizeof *s->v);
-    if (!s->v)
-        abort();
-    for (p = c2 + 1; *p;) {
-        int dur = d, oct = o, dots = 0, semi, c;
-        if (isspace((unsigned char)*p) || *p == ',') {
-            p++;
-            continue;
+    end = c2 + strlen(c2);
+    c3 = strchr(c2 + 1, ':');
+    if ((s->n = parse_notes(c2 + 1, c3 ? c3 : end, d, o, "melody", &s->v, err, esz)) < 0)
+        return -1;
+    if (c3) {
+        for (p = c3 + 1; isspace((unsigned char)*p) || *p == ','; p++)
+            ;
+        if (*p && (s->bn = parse_notes(p, end, d, 4, "bass", &s->bass, err, esz)) < 0) {
+            song_free(s);
+            return -1;
         }
-        if (isdigit((unsigned char)*p))
-            dur = (int)strtol(p, (char **)&p, 10);
-        c = tolower((unsigned char)*p);
-        if ((dur != 1 && dur != 2 && dur != 4 && dur != 8 && dur != 16 && dur != 32) ||
-            !((c >= 'a' && c <= 'h') || c == 'p')) {
-            snprintf(err, esz, "note %d not valid near '%.8s'", s->n + 1, p);
-            goto bad;
-        }
-        semi = c == 'p' ? -1 : SEMI[c - 'a'];
-        p++;
-        if (*p == '#') {
-            semi += semi >= 0;
-            p++;
-        }
-        if (*p == '.') { dots = 1; p++; }
-        if (isdigit((unsigned char)*p))
-            oct = *p++ - '0';
-        if (*p == '.') { dots = 1; p++; }
-        if ((*p && *p != ',' && !isspace((unsigned char)*p)) || oct < 2 || oct > 8) {
-            snprintf(err, esz, "note %d not valid near '%.8s'", s->n + 1, p);
-            goto bad;
-        }
-        if (s->n == MAX_NOTES) {
-            snprintf(err, esz, "too many notes (max %d)", MAX_NOTES);
-            goto bad;
-        }
-        s->v[s->n].midi = (short)(semi < 0 ? -1 : 12 * (oct + 1) + semi);
-        s->v[s->n++].beats = (float)(4.0 / dur * (dots ? 1.5 : 1));
-        any |= semi >= 0;
     }
-    if (any)
-        return 0;
-    snprintf(err, esz, "no notes");
-bad:
-    free(s->v);
-    s->v = NULL;
-    return -1;
+    return 0;
 }
 
 /* ---- song files: id = u-<file>, in the data folder --------------------------------- */
@@ -646,10 +684,18 @@ static ids_t *list_songs(void)
 }
 
 /* Copies the included songs to the data folder, each one only once: songs that the user changed or
- * deleted stay as they are, and a plugin update can still add new ones. */
+ * deleted stay as they are, and a plugin update can still add new ones. Copies made by 1.1.0 that
+ * nobody changed get the bass, also only once. */
+static void trim_end(char *d)
+{
+    size_t n = strlen(d);
+    while (n && isspace((unsigned char)d[n - 1]))
+        d[--n] = 0;
+}
+
 static void seed_songs(void)
 {
-    char dir[600], list[600], *done, line[80];
+    char dir[600], list[600], *done, line[100];
     struct dirent *e;
     buf_t b = { 0 };
     size_t was;
@@ -667,11 +713,29 @@ static void seed_songs(void)
             char from[900], to[900], *d;
             if (n < 7 || n > 70 || strcmp(e->d_name + n - 6, ".rtttl"))
                 continue;
-            snprintf(line, sizeof line, "\n%s\n", e->d_name);
-            if (strstr(b.s, line))
-                continue;
             snprintf(from, sizeof from, "%s/%s", dir, e->d_name);
             snprintf(to, sizeof to, "%s/songs/%s", g_data, e->d_name);
+            snprintf(line, sizeof line, "\n%s\n", e->d_name);
+            if (strstr(b.s, line)) {
+                char *mine, *nw, *c;
+                int k;
+                snprintf(line, sizeof line, "\n%s+bass\n", e->d_name);
+                if (strstr(b.s, line))
+                    continue;
+                mine = read_file(to, MAX_SONG, NULL);
+                nw = read_file(from, MAX_SONG, &len);
+                for (c = nw, k = 0; c && k < 3; k++)
+                    c = strchr(c + (k > 0), ':');
+                if (mine && c) {
+                    trim_end(mine);
+                    if (strlen(mine) == (size_t)(c - nw) && !memcmp(mine, nw, strlen(mine)) && !write_file(to, nw, len))
+                        logmsg("%s: bass added", e->d_name);
+                }
+                free(mine);
+                free(nw);
+                b_str(&b, line + 1);
+                continue;
+            }
             if (access(to, F_OK)) {
                 d = read_file(from, MAX_SONG, &len);
                 if (!d || write_file(to, d, len)) {
@@ -682,6 +746,7 @@ static void seed_songs(void)
                 free(d);
             }
             b_str(&b, line + 1);
+            b_fmt(&b, "%s+bass\n", e->d_name);
         }
         closedir(dp);
     }
@@ -703,7 +768,7 @@ static int import_one(const char *txt, char *id, size_t isz, char *err, size_t e
     }
     if (parse_rtttl(txt, &s, err, esz))
         return -1;
-    free(s.v);
+    song_free(&s);
     for (p = s.name; *p && n < sizeof slug - 1; p++) {
         if (isalnum((unsigned char)*p))
             slug[n++] = (char)tolower((unsigned char)*p);
@@ -740,6 +805,8 @@ static int import_one(const char *txt, char *id, size_t isz, char *err, size_t e
 
 typedef struct {
     double x0, x1, y0, y1, x, y, step_mm, accel, vmax;
+    double z0, z1, z, zstep_mm, zaccel, zvmax;     /* zstep_mm 0: no bass */
+    int zdir;
     int k;          /* side of the square: +X +Y -X -Y */
     double old_accel, old_mcr;
     int prepared, print_started;
@@ -772,22 +839,108 @@ static double move_len(double v, double t, double a)
     return t < 2 * v / a ? a * t * t / 4 : v * (t - v / a);
 }
 
-static void add_note(rig_t *r, buf_t *b, double v, double t)
+/* distance covered after time q by a move of length move_len(v, t, a) */
+static double pos_at(double v, double t, double a, double q)
 {
-    double half = fmin(r->x1 - r->x0, r->y1 - r->y0) / 2, d;
-    int n = 1, i;
-    while ((d = move_len(v, t / n, r->accel)) > half)
-        n++;
-    if (d < 0.05)
+    double ta = fmin(v / a, t / 2), vp = a * ta;
+    if (q <= 0)
+        return 0;
+    if (q >= t)
+        return vp * (t - ta);
+    if (q < ta)
+        return a * q * q / 2;
+    if (q <= t - ta)
+        return vp * (q - ta / 2);
+    return vp * (t - ta) - a * (t - q) * (t - q) / 2;
+}
+
+typedef struct { double end, vz; } bnote_t;                 /* end time and speed (0 = rest) */
+typedef struct { bnote_t *v; int n, i; double now; } bass_t;  /* i: current note at time now */
+
+#define BSEG 64
+/* Splits the next t seconds where the bass changes. Returns the number of pieces. */
+static int bass_take(bass_t *q, double t, double *end, double *vz)
+{
+    double t0 = q->now, t1 = t0 + t;
+    int n = 0;
+    while (n < BSEG - 1) {
+        while (q->i < q->n && q->v[q->i].end <= t0 + 0.002)
+            q->i++;
+        vz[n] = q->i < q->n ? q->v[q->i].vz : 0;
+        if (q->i >= q->n || q->v[q->i].end >= t1 - 0.002)
+            break;
+        t0 = q->v[q->i].end;
+        end[n++] = t0 - q->now;
+    }
+    end[n++] = t;
+    q->now = t1;
+    return n;
+}
+
+/* The bed turns at every move; it goes on in the same direction only if there is no room.
+ * Returns the direction, or 0 if len does not fit at all. */
+static int bed_dir(rig_t *r, double len)
+{
+    int k, d = -r->zdir;
+    for (k = 0; k < 2; k++, d = -d)
+        if (r->z + d * len >= r->z0 && r->z + d * len <= r->z1)
+            return r->zdir = d;
+    return 0;
+}
+
+/* t seconds with the melody at speed v (0 = rest) and the bass taken from q */
+static void add_note(rig_t *r, buf_t *b, double v, double t, bass_t *q)
+{
+    double half = fmin(r->x1 - r->x0, r->y1 - r->y0) / 2, end[BSEG], vz[BSEG], d;
+    int n = 1, i, k, m;
+
+    if (v <= 0) {
+        double t0 = 0;
+        m = bass_take(q, t, end, vz);
+        for (k = 0; k < m; t0 = end[k++]) {
+            d = vz[k] > 0 ? move_len(vz[k], end[k] - t0, r->zaccel) : 0;
+            i = d > 0.02 ? bed_dir(r, d) : 0;
+            if (i) {
+                r->z += i * d;
+                b_fmt(b, "G1 Z%.4f F%.2f\n", r->z, vz[k] * 60);
+            } else
+                b_fmt(b, "G4 P%.0f\n", (end[k] - t0) * 1000);
+        }
         return;
+    }
+    while (move_len(v, t / n, r->accel) > half)
+        n++;
     for (i = 0; i < n; i++) {
-        int y = r->k & 1;
+        int y = r->k & 1, dir, zd;
         double *pos = y ? &r->y : &r->x, lo = y ? r->y0 : r->x0, hi = y ? r->y1 : r->x1;
-        double to = *pos + (r->k < 2 ? d : -d);
-        if (to < lo || to > hi)                 /* the other way always fits: d <= half the window */
-            to = *pos - (r->k < 2 ? d : -d);
-        *pos = to;
-        b_fmt(b, "G1 %c%.3f F%.1f\n", y ? 'Y' : 'X', to, v * 60);
+        double a = r->accel, dz = 0, from = *pos, p0 = 0;
+        m = bass_take(q, t / n, end, vz);
+        for (k = 0; k < m; k++)         /* Klipper slows down moves that would pass the Z acceleration limit */
+            if (vz[k] > 0)
+                a = fmin(a, r->zaccel * v / vz[k]);
+        d = move_len(v, t / n, a);
+        if (d < 0.05)
+            continue;
+        for (k = 0; k < m; k++) {
+            double p1 = pos_at(v, t / n, a, end[k]);
+            dz += (p1 - p0) * vz[k] / v;
+            p0 = p1;
+        }
+        zd = dz > 0 ? bed_dir(r, dz) : 0;
+        dir = r->k < 2 ? 1 : -1;
+        if (from + dir * d < lo || from + dir * d > hi)     /* the other way always fits: d <= half the window */
+            dir = -dir;
+        for (k = 0, p0 = 0; k < m; k++) {
+            double p1 = pos_at(v, t / n, a, end[k]), ratio = zd ? vz[k] / v : 0;
+            *pos = from + dir * p1;
+            b_fmt(b, "G1 %c%.3f", y ? 'Y' : 'X', *pos);
+            if (ratio > 0) {
+                r->z += zd * (p1 - p0) * ratio;
+                b_fmt(b, " Z%.4f", r->z);
+            }
+            b_fmt(b, " F%.1f\n", v * sqrt(1 + ratio * ratio) * 60);
+            p0 = p1;
+        }
         r->k = (r->k + 1) & 3;
     }
 }
@@ -818,6 +971,30 @@ static int guard(rig_t *r, char *err, size_t esz)
     }
     free(js);
     return rc;
+}
+
+/* gear_ratio: [[2.4, 1.0], ...] or "2.4:1, ..."; none = 1; 0 if not understood */
+static double gear_of(const char *g)
+{
+    const char *end = g ? j_skip(g) : NULL;
+    double gear = 1, first = 0;
+    int odd = 0;
+    while (g && g < end) {
+        if (isdigit((unsigned char)*g)) {
+            char *e;
+            double x = strtod(g, &e);
+            if (x <= 0)
+                return 0;
+            if (odd)
+                gear *= first / x;
+            else
+                first = x;
+            odd = !odd;
+            g = e;
+        } else
+            g++;
+    }
+    return odd ? 0 : gear;
 }
 
 static int prepare(rig_t *r, char *err, size_t esz)
@@ -853,6 +1030,18 @@ static int prepare(rig_t *r, char *err, size_t esz)
         r->step_mm = rd > 0 && fs > 0 ? rd / fs : 0;
         r->accel = fmin(S.accel, j_num(j_get(j_get(cfg, "printer"), "max_accel"), S.accel));
         r->vmax = fmin(S.vmax, j_num(j_get(j_get(cfg, "printer"), "max_velocity"), S.vmax));
+        if (S.bass) {
+            const char *sz = j_get(cfg, "stepper_z"), *g = j_get(sz, "gear_ratio");
+            double gear = gear_of(g);
+            rd = j_num(j_get(sz, "rotation_distance"), 0);
+            fs = j_num(j_get(sz, "full_steps_per_rotation"), 200);
+            r->zaccel = j_num(j_get(j_get(cfg, "printer"), "max_z_accel"), 100);
+            r->zvmax = j_num(j_get(j_get(cfg, "printer"), "max_z_velocity"), 5) * 0.9;
+            if (rd > 0 && fs > 0 && gear > 0 && r->zaccel > 0 && r->zvmax > 0)
+                r->zstep_mm = rd / fs / gear;
+            else
+                logmsg("bass off: stepper_z not understood");
+        }
     }
     free(js);
     malloc_trim(0);
@@ -895,6 +1084,16 @@ static int prepare(rig_t *r, char *err, size_t esz)
     /* just homed: lower the bed by z_drop; not homed again: only if it is still high */
     zt = homed ? fmax(z, S.z_drop) : z + S.z_drop;
     zt = fmax(fmin(zt, zmax), z);
+    if (r->zstep_mm > 0) {
+        /* the bed plays between zt and zt + Z_ROOM: never closer to the nozzle than zt */
+        if (zmax - Z_ROOM >= S.z_drop)
+            zt = fmin(zt, zmax - Z_ROOM);
+        else
+            r->zstep_mm = 0;
+    }
+    r->z = r->z0 = zt;
+    r->z1 = zt + Z_ROOM;
+    r->zdir = -1;
     r->x = (r->x0 + r->x1) / 2;
     r->y = (r->y0 + r->y1) / 2;
     sh->state = ST_MOVING;
@@ -925,6 +1124,7 @@ static int play_song(rig_t *r, const char *id, char *err, size_t esz)
 {
     char *txt = song_text(id), perr[160];
     song_t s;
+    bass_t q = { 0 };
     buf_t b = { 0 };
     double beat, chunk = 0, dur = 0, limit = CHUNK_S * 1.5;
     int i, top = 0, shift = S.octave * 12, rc = 0;
@@ -943,22 +1143,33 @@ static int play_song(rig_t *r, const char *id, char *err, size_t esz)
     }
     while (440 * pow(2, (top + shift - 69) / 12.0) * r->step_mm > r->vmax)
         shift -= 12;
+    if (s.bn && r->zstep_mm > 0 && (q.v = malloc((size_t)s.bn * sizeof *q.v))) {
+        int btop = 0, bs = S.bass_oct * 12;
+        double e = 0;
+        for (i = 0; i < s.bn; i++)
+            if (s.bass[i].midi > btop)
+                btop = s.bass[i].midi;
+        while (440 * pow(2, (btop + bs - 69) / 12.0) * r->zstep_mm > r->zvmax)
+            bs -= 12;
+        for (q.n = 0; q.n < s.bn; q.n++) {
+            e += s.bass[q.n].beats * beat;
+            q.v[q.n].end = e;
+            q.v[q.n].vz = s.bass[q.n].midi < 0 ? 0 : 440 * pow(2, (s.bass[q.n].midi + bs - 69) / 12.0) * r->zstep_mm;
+        }
+    }
     snprintf(sh->song, sizeof sh->song, "%s", id);
     snprintf(sh->title, sizeof sh->title, "%s", s.name);
     sh->dur = dur;
     sh->t_start = mono();
     sh->state = ST_PLAYING;
-    logmsg("playing %s: %d notes, %.1f s, octave %+d, top %.0f mm/s", id, s.n, dur, shift / 12,
+    logmsg("playing %s: %d notes, bass %d, %.1f s, octave %+d, top %.0f mm/s", id, s.n, q.n, dur, shift / 12,
            440 * pow(2, (top + shift - 69) / 12.0) * r->step_mm);
     b_str(&b, "G90\n");
     for (i = 0; i < s.n && !rc; i++) {
         double t = s.v[i].beats * beat;
         if (chunk == 0 && (rc = guard(r, err, esz)))    /* r->x/y: where the last chunk ended */
             break;
-        if (s.v[i].midi < 0)
-            b_fmt(&b, "G4 P%.0f\n", t * 1000);
-        else
-            add_note(r, &b, 440 * pow(2, (s.v[i].midi + shift - 69) / 12.0) * r->step_mm, t);
+        add_note(r, &b, s.v[i].midi < 0 ? 0 : 440 * pow(2, (s.v[i].midi + shift - 69) / 12.0) * r->step_mm, t, &q);
         chunk += t;
         if (chunk >= limit || i == s.n - 1) {
             if (!gcode(b.s, 60, err, esz))
@@ -972,7 +1183,8 @@ static int play_song(rig_t *r, const char *id, char *err, size_t esz)
         }
     }
     b_free(&b);
-    free(s.v);
+    free(q.v);
+    song_free(&s);
     return rc;
 }
 
@@ -1309,7 +1521,7 @@ static void h_save(int fd, req_t *r)        /* replaces a song */
     else if (parse_rtttl(r->body, &s, err, sizeof err))
         respond_err(fd, 400, err);
     else {
-        free(s.v);
+        song_free(&s);
         if (write_file(path, r->body, r->len))
             respond_err(fd, 500, "cannot save");
         else
@@ -1378,7 +1590,7 @@ static void h_play(int fd, req_t *r)
 static void h_settings(int fd, req_t *r)
 {
     static const char *KEYS[] = { "x_min", "x_max", "y_min", "y_max", "z_drop", "accel", "vmax", "tempo", "octave",
-                                  "home", "moonraker", "apikey", NULL };
+                                  "home", "bass", "bass_oct", "moonraker", "apikey", NULL };
     buf_t b = { 0 };
     if (!strcmp(r->method, "POST")) {
         char v[128];
@@ -1393,8 +1605,8 @@ static void h_settings(int fd, req_t *r)
         }
     }
     b_fmt(&b, "{\"ok\":true,\"x_min\":%g,\"x_max\":%g,\"y_min\":%g,\"y_max\":%g,", S.x_min, S.x_max, S.y_min, S.y_max);
-    b_fmt(&b, "\"z_drop\":%d,\"accel\":%d,\"vmax\":%d,\"tempo\":%d,\"octave\":%d,\"home\":%d,\"mode\":\"%s\",\"moonraker\":",
-          S.z_drop, S.accel, S.vmax, S.tempo, S.octave, S.home, is_tunneled() ? "tunneled" : "soc");
+    b_fmt(&b, "\"z_drop\":%d,\"accel\":%d,\"vmax\":%d,\"tempo\":%d,\"octave\":%d,\"home\":%d,\"bass\":%d,\"bass_oct\":%d,\"mode\":\"%s\",\"moonraker\":",
+          S.z_drop, S.accel, S.vmax, S.tempo, S.octave, S.home, S.bass, S.bass_oct, is_tunneled() ? "tunneled" : "soc");
     b_json(&b, S.moonraker);
     b_str(&b, ",\"target\":");
     b_json(&b, moon_url());

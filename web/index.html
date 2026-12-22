@@ -42,6 +42,7 @@ textarea{width:100%;min-height:110px;font:13px/1.4 ui-monospace,Consolas,monospa
 .msg{margin:12px 0;padding:10px 12px;border-radius:8px;border:1px solid var(--gold);overflow-wrap:anywhere}
 .msg.err{border-color:var(--red)}
 .row input[type=range]{padding:0;width:150px;accent-color:var(--gold)}
+.grp{display:inline-flex;gap:8px;align-items:center;margin-right:8px}
 .hint{color:var(--dim);font-size:14px;margin:4px 0 10px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
 .grid label{display:block;font-size:14px;color:var(--dim)}
@@ -63,12 +64,14 @@ dialog .row{justify-content:flex-end;margin-top:16px}
 </header>
 <div id="msg" class="msg" role="status" hidden></div>
 <div class="row">
-  <label for="repeat" data-t="repeat"></label>
-  <select id="repeat"><option value="once" data-t="rOnce"></option><option value="one" data-t="rOne"></option><option value="all" data-t="rAll"></option></select>
-  <label for="oct" data-t="octave"></label>
-  <select id="oct"><option value="-2">-2</option><option value="-1">-1</option><option value="0">0</option><option value="1">+1</option><option value="2">+2</option></select>
-  <label for="tmp" data-t="tempo"></label>
-  <input id="tmp" type="range" min="50" max="200" step="5"><output id="tmpV" for="tmp"></output>
+  <span class="grp"><label for="repeat" data-t="repeat"></label>
+  <select id="repeat"><option value="once" data-t="rOnce"></option><option value="one" data-t="rOne"></option><option value="all" data-t="rAll"></option></select></span>
+  <span class="grp"><label for="oct" data-t="octave"></label>
+  <select id="oct"><option value="-2">-2</option><option value="-1">-1</option><option value="0">0</option><option value="1">+1</option><option value="2">+2</option></select></span>
+  <span class="grp"><label for="bas" data-t="bass"></label>
+  <select id="bas"><option value="off" data-t="bOff"></option><option value="0" data-t="bOn"></option><option value="-1" data-t="bLow"></option><option value="1" data-t="bHigh"></option></select></span>
+  <span class="grp"><label for="tmp" data-t="tempo"></label>
+  <input id="tmp" type="range" min="50" max="200" step="5"><output id="tmpV" for="tmp"></output></span>
 </div>
 <p class="hint" data-t="quickH"></p>
 <div id="songs"></div>
@@ -104,21 +107,21 @@ dialog .row{justify-content:flex-end;margin-top:16px}
 <script>
 const T={
 it:{repeat:'Ripetizione',rOnce:'Una volta',rOne:'Ripeti il brano',rAll:'Tutte, a ciclo continuo',impT:'Aggiungi melodie',
-impH:'Formato RTTTL, quello delle vecchie suonerie. Un brano per riga: incollali qui o carica un file.',add:'Aggiungi',preview:'Ascolta sul PC',cancel:'Annulla',
+impH:'Formato RTTTL, quello delle vecchie suonerie. Un brano per riga: incollali qui o carica un file. Per il basso del piatto aggiungi in fondo :note (ottava 4 se non la scrivi).',add:'Aggiungi',preview:'Ascolta sul PC',cancel:'Annulla',
 file:'Importa file',expAll:'Esporta tutte',set:'Impostazioni',setH:'La testina resta sempre dentro questa zona. I dock dei tool iniziano da X 250.',save:'Salva impostazioni',next:'Prossima',stop:'Ferma',
 play:'Suona',halt:'Ferma ascolto',exp:'Esporta',edit:'Modifica',del:'Elimina',saveSong:'Salva brano',notes:'note',
 idle:'Pronto',checking:'Controllo la stampante',homing:'Home in corso',moving:'Abbasso il piatto e vado al centro',playing:'In riproduzione',stopping:'Finisco e ripristino i limiti',wait:'Mi fermo appena finisce il comando in corso',
-qT:'Piatto libero?',qP:'La stampante fa la home, abbassa il piatto e muove la testina veloce su X e Y. Controlla che non ci siano pezzi sul piatto e che nessuno abbia le mani dentro.',qY:'Sì, suona',
+qT:'Piatto libero?',qP:'La stampante fa la home, abbassa il piatto, poi muove la testina veloce su X e Y e il piatto su e giù di poco. Controlla che non ci siano pezzi sul piatto e che nessuno abbia le mani dentro.',qY:'Sì, suona',
 dT:'Eliminare il brano?',added:'Aggiunte: ',refused:'Rifiutate: ',saved:'Impostazioni salvate',songSaved:'Brano salvato',noconn:'Il plugin non risponde',target:'Moonraker: ',
-x_min:'X minima (mm)',x_max:'X massima (mm)',y_min:'Y minima (mm)',y_max:'Y massima (mm)',z_drop:'Abbassa il piatto di (mm)',accel:'Accelerazione (mm/s²)',vmax:'Velocità massima (mm/s)',tempo:'Tempo',octave:'Ottave',quickH:'Ottave e tempo valgono dal prossimo Suona. Se una nota supera la velocità massima, il brano scende di un\'ottava.',home:'Home prima di suonare',moonraker:'IP Moonraker (vuoto = automatico)',apikey:'API key (se serve)',yes:'Sempre',no:'Solo se serve'},
+x_min:'X minima (mm)',x_max:'X massima (mm)',y_min:'Y minima (mm)',y_max:'Y massima (mm)',z_drop:'Abbassa il piatto di (mm)',accel:'Accelerazione (mm/s²)',vmax:'Velocità massima (mm/s)',tempo:'Tempo',octave:'Ottave',bass:'Basso (piatto)',bOff:'Spento',bOn:'Acceso',bLow:'Più grave',bHigh:'Più acuto',two:'con basso',quickH:'Ottave, basso e tempo valgono dal prossimo Suona. Se una nota supera la velocità massima, il brano scende di un\'ottava.',home:'Home prima di suonare',moonraker:'IP Moonraker (vuoto = automatico)',apikey:'API key (se serve)',yes:'Sempre',no:'Solo se serve'},
 en:{repeat:'Repeat',rOnce:'Play once',rOne:'Repeat the song',rAll:'All songs, in a loop',impT:'Add melodies',
-impH:'RTTTL format, the one of old phone ringtones. One song per line: paste them here or load a file.',add:'Add',preview:'Listen on this PC',cancel:'Cancel',
+impH:'RTTTL format, the one of old phone ringtones. One song per line: paste them here or load a file. For the bed bass add :notes at the end (octave 4 if you don\'t write it).',add:'Add',preview:'Listen on this PC',cancel:'Cancel',
 file:'Import file',expAll:'Export all',set:'Settings',setH:'The head always stays inside this area. The tool docks start at X 250.',save:'Save settings',next:'Next',stop:'Stop',
 play:'Play',halt:'Stop listening',exp:'Export',edit:'Edit',del:'Delete',saveSong:'Save song',notes:'notes',
 idle:'Ready',checking:'Checking the printer',homing:'Homing',moving:'Lowering the bed and moving to the center',playing:'Playing',stopping:'Finishing and restoring the limits',wait:'Stopping when the current command ends',
-qT:'Is the bed clear?',qP:'The printer homes, lowers the bed and moves the head fast on X and Y. Check that there are no parts on the bed and nobody has their hands inside.',qY:'Yes, play',
+qT:'Is the bed clear?',qP:'The printer homes, lowers the bed, then moves the head fast on X and Y and the bed up and down a little. Check that there are no parts on the bed and nobody has their hands inside.',qY:'Yes, play',
 dT:'Delete this song?',added:'Added: ',refused:'Refused: ',saved:'Settings saved',songSaved:'Song saved',noconn:'The plugin does not answer',target:'Moonraker: ',
-x_min:'Minimum X (mm)',x_max:'Maximum X (mm)',y_min:'Minimum Y (mm)',y_max:'Maximum Y (mm)',z_drop:'Lower the bed by (mm)',accel:'Acceleration (mm/s²)',vmax:'Maximum speed (mm/s)',tempo:'Tempo',octave:'Octaves',quickH:'Octaves and tempo apply the next time you press Play. If a note needs more than the maximum speed, the song goes down an octave.',home:'Home before playing',moonraker:'Moonraker IP (empty = automatic)',apikey:'API key (if needed)',yes:'Always',no:'Only if needed'}};
+x_min:'Minimum X (mm)',x_max:'Maximum X (mm)',y_min:'Minimum Y (mm)',y_max:'Maximum Y (mm)',z_drop:'Lower the bed by (mm)',accel:'Acceleration (mm/s²)',vmax:'Maximum speed (mm/s)',tempo:'Tempo',octave:'Octaves',bass:'Bass (bed)',bOff:'Off',bOn:'On',bLow:'Lower',bHigh:'Higher',two:'with bass',quickH:'Octaves, bass and tempo apply the next time you press Play. If a note needs more than the maximum speed, the song goes down an octave.',home:'Home before playing',moonraker:'Moonraker IP (empty = automatic)',apikey:'API key (if needed)',yes:'Always',no:'Only if needed'}};
 const $=i=>document.getElementById(i),ls={get(k){try{return localStorage.getItem('ocj_'+k)}catch(e){return null}},set(k,v){try{localStorage.setItem('ocj_'+k,v)}catch(e){}}};
 let L,songs=[],st={state:'idle'},editing=null,confirmed=false,set=null,lastErr='',audio=null,hearing=null;
 const bulbs=['#d8433b','#f0bd4f','#58b878','#5aa9e6'];
@@ -133,23 +136,26 @@ async function api(p,body){const o=body===undefined?{}:{method:'POST',headers:{'
 const run=f=>async e=>{if(e)e.preventDefault();try{await f(e)}catch(x){msg(x.message,1)}};
 
 function parse(s){const m=s.trim().split(':');if(m.length<3)throw Error('RTTTL: nome:d=4,o=5,b=120:note');const h={d:4,o:6,b:63};
- m[1].split(',').forEach(x=>{const k=x.trim().toLowerCase().split('=');if(k[1])h[k[0]]=+k[1]});const S={c:0,d:2,e:4,f:5,g:7,a:9,b:11,h:11};const n=[];
- m.slice(2).join(':').split(/[,\s]+/).filter(Boolean).forEach(x=>{const q=/^(\d*)([a-hp])(#?)(\.?)(\d?)(\.?)$/i.exec(x);if(!q)throw Error('RTTTL: '+x);
-  const c=q[2].toLowerCase();n.push([c=='p'?-1:12*((+q[5]||h.o)+1)+S[c]+(q[3]?1:0),4/(+q[1]||h.d)*(q[4]||q[6]?1.5:1)*60/h.b])});
- return{name:m[0].trim(),n,dur:n.reduce((a,x)=>a+x[1],0)}}
-function hush(){if(hearing){try{hearing.o.stop()}catch(e){}clearTimeout(hearing.t);hearing=null;draw()}}
+ m[1].split(',').forEach(x=>{const k=x.trim().toLowerCase().split('=');if(k[1])h[k[0]]=+k[1]});const S={c:0,d:2,e:4,f:5,g:7,a:9,b:11,h:11};const rd=(t,oc)=>{const n=[];
+ t.split(/[,\s]+/).filter(Boolean).forEach(x=>{const q=/^(\d*)([a-hp])(#?)(\.?)(\d?)(\.?)$/i.exec(x);if(!q)throw Error('RTTTL: '+x);
+  const c=q[2].toLowerCase();n.push([c=='p'?-1:12*((+q[5]||oc)+1)+S[c]+(q[3]?1:0),4/(+q[1]||h.d)*(q[4]||q[6]?1.5:1)*60/h.b])});return n};
+ if(m.length>4)throw Error('RTTTL: nome:d=4,o=5,b=120:note:basso');const n=rd(m[2],h.o);
+ return{name:m[0].trim(),n,bass:rd(m[3]||'',4),dur:n.reduce((a,x)=>a+x[1],0)}}
+function hush(){if(hearing){hearing.v.forEach(x=>{try{x[0].stop()}catch(e){}});clearTimeout(hearing.t);hearing=null;draw()}}
 function hear(txt,id){const was=hearing&&hearing.id;hush();if(was===id)return;const s=parse(txt);audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
- const o=audio.createOscillator(),g=audio.createGain();o.type='triangle';o.connect(g).connect(audio.destination);let t=audio.currentTime+.05;g.gain.value=0;
- const k=(set?set.tempo:100)/100;let up=set?set.octave*12:0;const top=Math.max(...s.n.map(x=>x[0]));
+ const k=(set?set.tempo:100)/100,t0=audio.currentTime+.05;let up=set?set.octave*12:0;const top=Math.max(...s.n.map(x=>x[0]));
  // same rule as the printer; 0.202 mm per step is the Creator 5 value
- while(set&&440*2**((top+up-69)/12)*.202>set.vmax)up-=12;s.n.forEach(([m,d])=>{d/=k;if(m>=0){o.frequency.setValueAtTime(440*2**((m+up-69)/12),t);g.gain.setValueAtTime(.25,t);g.gain.setValueAtTime(0,t+d*.92)}t+=d});
- o.start();o.stop(t);hearing={o,id,t:setTimeout(hush,(t-audio.currentTime)*1000)};draw()}
+ while(set&&440*2**((top+up-69)/12)*.202>set.vmax)up-=12;
+ const voice=(n,sh,vol)=>{const o=audio.createOscillator(),g=audio.createGain();o.type='triangle';o.connect(g).connect(audio.destination);g.gain.value=0;let t=t0;
+  n.forEach(([m,d])=>{d/=k;if(m>=0){o.frequency.setValueAtTime(440*2**((m+sh-69)/12),t);g.gain.setValueAtTime(vol,t);g.gain.setValueAtTime(0,t+d*.92)}t+=d});o.start();o.stop(t);return[o,t]};
+ const v=[voice(s.n,up,.22)];if(s.bass.length&&(!set||set.bass))v.push(voice(s.bass,set?set.bass_oct*12:0,.2));
+ hearing={v,id,t:setTimeout(hush,(v[0][1]-audio.currentTime)*1000)};draw()}
 const mmss=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
 function btn(t,f,c){const b=document.createElement('button');b.textContent=t;if(c)b.className=c;b.onclick=run(f);return b}
 function draw(){const box=$('songs');box.textContent='';const busy=st.state!='idle';
- songs.forEach(s=>{let p;try{p=parse(s.rtttl)}catch(e){p={name:s.id,n:[],dur:0}}
+ songs.forEach(s=>{let p;try{p=parse(s.rtttl)}catch(e){p={name:s.id,n:[],bass:[],dur:0}}
   const d=document.createElement('div');d.className='song'+(busy&&st.song==s.id?' on':'');const t=document.createElement('div');t.className='t';
-  const b=document.createElement('b');b.textContent=p.name||s.id;const i=document.createElement('div');i.textContent=mmss(p.dur)+', '+p.n.length+' '+L.notes;t.append(b,i);
+  const b=document.createElement('b');b.textContent=p.name||s.id;const i=document.createElement('div');i.textContent=mmss(p.dur)+', '+p.n.length+' '+L.notes+(p.bass.length?', '+L.two:'');t.append(b,i);
   const a=document.createElement('div');a.className='b';const pl=btn(L.play,()=>play(s.id),'red');pl.disabled=busy;
   a.append(pl,btn(hearing&&hearing.id==s.id?L.halt:L.preview,()=>hear(s.rtttl,s.id)),btn(L.exp,()=>dl('api/export?id='+s.id)));
   a.append(btn(L.edit,()=>{editing=s.id;$('txt').value=s.rtttl;$('bAdd').textContent=L.saveSong;$('bCancel').hidden=false;$('txt').focus()}),
@@ -173,13 +179,13 @@ $('bCancel').onclick=unedit;$('bTry').onclick=run(()=>hear($('txt').value.trim()
 $('bFile').onclick=()=>$('file').click();$('file').onchange=run(async()=>{let t='';for(const f of $('file').files)t+=await f.text()+'\n';$('file').value='';await imp(t)});
 $('bAll').onclick=()=>dl('api/export');$('bStop').onclick=run(async()=>{await api('stop','');await poll()});$('bNext').onclick=run(()=>api('next',''));
 const F=[['x_min',30,185],['x_max',90,245],['y_min',20,160],['y_max',80,240],['z_drop',10,150],['vmax',60,500],['accel',1000,20000],['home'],['moonraker'],['apikey']];
-function drawSet(){if(!set)return;$('oct').value=set.octave;$('tmp').value=set.tempo;$('tmpV').textContent=set.tempo+'%';$('sf').innerHTML='';F.forEach(([k,a,b])=>{const l=document.createElement('label');l.textContent=L[k];let i;
+function drawSet(){if(!set)return;$('oct').value=set.octave;$('bas').value=set.bass?set.bass_oct:'off';$('tmp').value=set.tempo;$('tmpV').textContent=set.tempo+'%';$('sf').innerHTML='';F.forEach(([k,a,b])=>{const l=document.createElement('label');l.textContent=L[k];let i;
  if(k=='home'){i=document.createElement('select');[[1,L.yes],[0,L.no]].forEach(([v,t])=>i.add(new Option(t,v)))}else{i=document.createElement('input');if(a!==undefined){i.type='number';i.min=a;i.max=b}else i.autocomplete='off'}
  i.name=k;i.value=set[k];l.append(i);$('sf').append(l)});$('tgt').textContent=L.target+(set.target||'-')+' ('+set.mode+')'}
 $('sf').onsubmit=e=>{e.preventDefault();$('bSave').click()};
 $('bSave').onclick=run(async()=>{set=await api('settings',new URLSearchParams(new FormData($('sf'))).toString());drawSet();msg(L.saved)});
 $('tmp').oninput=()=>$('tmpV').textContent=$('tmp').value+'%';
-$('oct').onchange=$('tmp').onchange=run(async()=>{hush();const x=await api('settings','octave='+$('oct').value+'&tempo='+$('tmp').value);Object.assign(set,{octave:x.octave,tempo:x.tempo});$('tmpV').textContent=set.tempo+'%'});
+$('oct').onchange=$('bas').onchange=$('tmp').onchange=run(async()=>{hush();const x=await api('settings','octave='+$('oct').value+'&tempo='+$('tmp').value+($('bas').value=='off'?'&bass=0':'&bass=1&bass_oct='+$('bas').value));Object.assign(set,{octave:x.octave,tempo:x.tempo,bass:x.bass,bass_oct:x.bass_oct});$('tmpV').textContent=set.tempo+'%'});
 $('lang').value=ls.get('lang')||'auto';$('repeat').value=ls.get('repeat')||'once';
 $('lang').onchange=()=>{ls.set('lang',$('lang').value);lang()};$('repeat').onchange=()=>ls.set('repeat',$('repeat').value);
 lang();run(async()=>{set=await api('settings');drawSet();await load();await poll()})();setInterval(poll,1000);

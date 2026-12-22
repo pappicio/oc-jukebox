@@ -1,10 +1,27 @@
 """Fake Moonraker + CoreXY printer: checks every move and records what the motors would play."""
-import json, re, sys, threading, time
+import json, math, re, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SPEED = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0        # >1: faster than real time
-P = dict(x=150., y=100., z=5., homed="", acc=20000., mcr=.5, state="standby", idle="Ready")
-LOG, NOTES, ERR = [], [], []
+P = dict(x=150., y=100., z=5., homed="", acc=20000., mcr=.5, z0=0., state="standby", idle="Ready")
+LOG, NOTES, ERR = [], [], []; GEAR = [[[2.4, 1.0]]]
 ahead = [0.0]; lock = threading.Lock()
+part = []
+def flush():
+    """One straight XY line = one note, also when the bass changes along it (as Klipper's look-ahead joins it)."""
+    if not part: return
+    v = part[0]["v"]; D = sum(p["d"] for p in part); xy = part[0]["key"] is not None
+    a = min([P["acc"]] + [300 / p["r"] for p in part if p["r"]]) if xy else 300
+    if xy and len({p["up"] for p in part if p["r"]}) > 1: ERR.append("bed turns at full speed")
+    if any(abs(p["v"] - v) > .05 for p in part): ERR.append("melody speed changes inside a note")
+    if D >= v * v / a: T = D / v + v / a; ta = v / a
+    else: T = 2 * (D / a) ** .5; ta = T / 2; v = a * ta
+    def when(s):
+        if s <= v * ta / 2: return (2 * s / a) ** .5
+        if s <= D - v * ta / 2: return ta / 2 + s / v
+        return T - (max(0, 2 * (D - s) / a)) ** .5
+    s = 0; segs = []
+    for p in part: segs.append((p["vz"] / (8 / 2.4 / 200), when(s), when(s + p["d"]))); s += p["d"]
+    NOTES.append(dict(f=v / (40.4 / 200) if xy else 0, t=T, segs=segs)); ahead[0] += T; part.clear()
 def run(script):
     for l in script.split("\n"):
         LOG.append(l)
@@ -14,15 +31,22 @@ def run(script):
             f = float(re.search(r"F([\d.]+)", l)[1]) / 60; o = dict(P)
             for a, v in re.findall(r"([XYZ])([-\d.]+)", l): P[a.lower()] = float(v)
             if not P["homed"]: ERR.append("not homed")
-            d = max(abs(P["x"] - o["x"]), abs(P["y"] - o["y"]))
-            if d and P["acc"] == 8000:
-                if (P["x"] != o["x"]) and (P["y"] != o["y"]): ERR.append("diagonal " + l)
+            dx, dy, dz = (P[k] - o[k] for k in "xyz")
+            if P["acc"] == 8000:
+                if dx and dy: ERR.append("diagonal " + l)
                 if not (50 <= P["x"] <= 220 and 45 <= P["y"] <= 205): ERR.append("out of window " + l)
-                if P["z"] < 50: ERR.append("bed too high")
-                a = P["acc"]; t = d / f + f / a if d >= f * f / a else 2 * (d / a) ** .5
-                NOTES.append((f / (40.4 / 200), t)); ahead[0] += t
+                if not (P["z0"] - 1e-6 <= P["z"] <= P["z0"] + 30.001 and P["z"] <= 250): ERR.append("bed out of range " + l)
+                d = abs(dx + dy); r = abs(dz) / d if d else 0
+                vz = f * abs(dz) / math.hypot(d, dz)
+                if vz > 20: ERR.append("bed too fast " + l)
+                key = (bool(dx), dx + dy > 0) if d else None
+                if not d or not part or part[0]["key"] != key: flush()
+                part.append(dict(key=key, d=d or abs(dz), v=f / math.hypot(1, r) if d else vz, vz=vz, r=r, up=dz > 0))
+                if not d: flush()
+            else: P["z0"] = P["z"]
         elif l.startswith("G4"):
-            t = float(l[4:]) / 1000; NOTES.append((0, t)); ahead[0] += t
+            flush(); t = float(l[4:]) / 1000; NOTES.append(dict(f=0, t=t, segs=[(0, 0, t)])); ahead[0] += t
+        elif l == "M400": flush()
         elif l.startswith("SET_VELOCITY_LIMIT"):
             P["acc"] = float(re.search(r"ACCEL=([\d.]+)", l)[1]); m = re.search(r"RATIO=([\d.]+)", l)
             if m: P["mcr"] = float(m[1])
@@ -35,7 +59,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/log": return self.out(dict(log=LOG, notes=NOTES, err=ERR, p=P))
         if self.path.startswith("/set?"):
-            k, v = self.path[5:].split("="); P[k] = float(v) if k in "xyz" else v; return self.out({})
+            k, v = self.path[5:].split("=")
+            if k == "gear": GEAR[0] = json.loads(urllib.parse.unquote(v)); return self.out({})
+            P[k] = float(v) if k in "xyz" else v; return self.out({})
         if self.path == "/clear": LOG.clear(); NOTES.clear(); ERR.clear(); return self.out({})
         s = {"gcode_macro A": {"gcode": 'x "stepper_x": {"rotation_distance": 1} \\ }'}}
         st = {"print_stats": {"state": P["state"]}, "idle_timeout": {"state": P["idle"]},
@@ -43,7 +69,8 @@ class H(BaseHTTPRequestHandler):
                            "axis_minimum": [-2, -5, -10, 0], "axis_maximum": [310, 260, 260, 0]}}
         if "configfile" in self.path:
             s.update({"mclib stepper_x": {"run_current": 1.8}, "stepper_x": {"rotation_distance": 40.4, "full_steps_per_rotation": 200},
-                      "printer": {"max_accel": 30000.0, "max_velocity": 600.0}, "pad": "z" * 400000}); st = {"configfile": {"settings": s}}
+                      "stepper_z": {"rotation_distance": 8.0, "full_steps_per_rotation": 200, "gear_ratio": GEAR[0], "x": 7},
+                      "printer": {"max_z_velocity": 20.0, "max_z_accel": 300.0, "max_accel": 30000.0, "max_velocity": 600.0}, "pad": "z" * 400000}); st = {"configfile": {"settings": s}}
         self.out({"result": {"eventtime": 1.0, "status": st}})
     def do_POST(self):
         b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
