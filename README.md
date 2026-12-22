@@ -33,6 +33,8 @@ config. If a song would need more than the maximum speed it is played an octave 
 It stops by itself if a print starts, the motors are turned off or something else moves the head.
 Stop takes about 2-3 seconds: the moves already queued in Klipper are finished. For an emergency use the emergency stop.
 
+**Movement** can be X and Y (squares), only X or only Y. The notes are the same: on CoreXY both motors turn in every case.
+
 **Volume: Loud** sets the current bandwidth of the X, Y and Z motor drivers to 50% while playing
 (`MCLIB_SET_BANDWIDTH`, always at a standstill), which makes the steps easier to hear, and puts the configured value
 back at the end, after Stop, on errors, and at the next start if the daemon was killed. Printers without that command

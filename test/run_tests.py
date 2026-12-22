@@ -34,8 +34,8 @@ def expect(r, bass=0):
     return o
 try:
     songs = A("api/songs")[1]["songs"]; assert len(songs) == 6, songs
-    for s in songs:
-        F("clear"); assert A("api/play?id=" + s["id"], "")[0] == 200; st = idle(); assert not st["error"], st; l = F("log"); assert not l["err"], l["err"][:3]
+    for s, ax in [(s, ax) for ax in (1, 2, 0) for s in songs]:
+        A("api/settings", "axis=%d" % ax); F("clear"); assert A("api/play?id=" + s["id"], "")[0] == 200; st = idle(); assert not st["error"], st; l = F("log"); assert not l["err"], l["err"][:3]
         exp = expect(s["rtttl"]); bas = expect(s["rtttl"], 1); got = l["notes"]; i = 0
         assert abs(sum(t for _, t in exp) - sum(t for _, t in bas)) < 1e-6, ("lengths", s["id"], sum(t for _, t in exp), sum(t for _, t in bas))
         ends = []; e = 0
@@ -52,8 +52,9 @@ try:
         assert i == len(got); assert l["log"][0] == "G28" and "G1 Z60.00 F600" in l["log"] and l["p"]["acc"] == 20000 and l["p"]["mcr"] == .5
         assert l["bw"] == NORM and l["log"][-1] == "M84" and "MCLIB_SET_BANDWIDTH STEPPER=stepper_z PERCENT=50" in l["log"]
         assert abs(hits - sum(t for f, t in bas if f)) < .05, hits
+        used = {x[3] for x in l["log"] if x.startswith("G1 ") and x[3] in "XY" and not (" Y" in x[3:] and x[3] == "X")}; assert used == [set("XY"), {"X"}, {"Y"}][ax], used
         beats = sum(t for _, t in exp) * int(s["rtttl"].split("b=")[1].split(":")[0]) / 60
-        print("ok", s["id"], len(exp), "notes", round(sum(t for _, t in exp), 1), "s", round(beats, 2), "beats", "vmax", round(max(f for f, _ in exp) * .202), "bass max %.1f mm/s" % (max(f for f, _ in bas) / 60), "worst time error %.1f ms" % (worst * 1000))
+        print("ok", s["id"], ["X+Y", "only X", "only Y"][ax], sum(x == "G4 P1" for x in l["log"]), "stops,", len(exp), "notes", round(sum(t for _, t in exp), 1), "s", round(beats, 2), "beats", "vmax", round(max(f for f, _ in exp) * .202), "bass max %.1f mm/s" % (max(f for f, _ in bas) / 60), "worst time error %.1f ms" % (worst * 1000))
     # bass: other gear formats, off, lower, bed already near the bottom, slow melody
     def bassrun(q, z=None, gear=None):
         A("api/settings", q + ("&home=0" if z else "&home=1")); F("set?gear=" + urllib.parse.quote(json.dumps(gear if gear is not None else [[2.4, 1.0]]), safe=""))

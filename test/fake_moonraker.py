@@ -45,7 +45,9 @@ def run(script):
                 if not d: flush()
             else: P["z0"] = P["z"]
         elif l.startswith("G4"):
-            flush(); t = float(l[4:]) / 1000; NOTES.append(dict(f=0, t=t, segs=[(0, 0, t)])); ahead[0] += t
+            flush(); t = float(l[4:]) / 1000
+            if t < .0011: continue
+            NOTES.append(dict(f=0, t=t, segs=[(0, 0, t)])); ahead[0] += t
         elif l == "M400": flush()
         elif l == "M84": P["homed"] = ""
         elif l.startswith("MCLIB_SET_BANDWIDTH"):

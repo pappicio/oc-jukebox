@@ -3,7 +3,8 @@
  *
  * The sound of a stepper follows its step rate: speed [mm/s] = frequency [Hz] * mm per full step.
  * On CoreXY a move along X or along Y turns both motors at the same speed, so every note is one
- * straight move; consecutive notes turn by 90 degrees and draw squares inside a safe window.
+ * straight move; consecutive notes turn by 90 degrees and draw squares inside a safe window, or go
+ * back and forth on one axis only.
  *
  * The bed is the second voice: its motor plays the bass with moves of a few mm, in the same G1 as
  * the melody, so that Klipper keeps the two voices together.
@@ -43,7 +44,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.3.0"
+#define VERSION     "1.4.0"
 #define DATA_DIR    "/usr/data/opencreator/oc-jukebox-data"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
@@ -79,7 +80,7 @@ static pid_t g_child;
 
 static struct settings {
     double x_min, x_max, y_min, y_max;
-    int z_drop, accel, vmax, tempo, octave, home, bass, bass_oct, loud, motors_off;
+    int z_drop, accel, vmax, tempo, octave, home, bass, bass_oct, loud, motors_off, axis;    /* axis: 0 X and Y, 1 only X, 2 only Y */
     char moonraker[128], apikey[128];
 } S;
 
@@ -314,6 +315,7 @@ static void fix_settings(void)
     S.home = !!S.home;
     S.bass = !!S.bass;
     S.loud = !!S.loud;
+    S.axis = (int)clampd(S.axis, 0, 2);
     S.motors_off = !!S.motors_off;
     S.bass_oct = (int)clampd(S.bass_oct, -1, 1);
 }
@@ -331,6 +333,7 @@ static void set_one(const char *k, const char *v)
     else if (!strcmp(k, "octave")) S.octave = (int)clampd(j_num(v, S.octave), -1e6, 1e6);
     else if (!strcmp(k, "home")) S.home = atoi(v);
     else if (!strcmp(k, "bass")) S.bass = atoi(v);
+    else if (!strcmp(k, "axis")) S.axis = atoi(v);
     else if (!strcmp(k, "loud")) S.loud = atoi(v);
     else if (!strcmp(k, "motors_off")) S.motors_off = atoi(v);
     else if (!strcmp(k, "bass_oct")) S.bass_oct = (int)clampd(j_num(v, S.bass_oct), -1e6, 1e6);
@@ -366,7 +369,7 @@ static int save_settings(void)
     b_fmt(&b, "x_min=%g\nx_max=%g\ny_min=%g\ny_max=%g\n", S.x_min, S.x_max, S.y_min, S.y_max);
     b_fmt(&b, "z_drop=%d\naccel=%d\nvmax=%d\ntempo=%d\noctave=%d\nhome=%d\nbass=%d\nbass_oct=%d\n", S.z_drop, S.accel, S.vmax, S.tempo,
           S.octave, S.home, S.bass, S.bass_oct);
-    b_fmt(&b, "loud=%d\nmotors_off=%d\n", S.loud, S.motors_off);
+    b_fmt(&b, "loud=%d\nmotors_off=%d\naxis=%d\n", S.loud, S.motors_off, S.axis);
     b_fmt(&b, "moonraker=%s\napikey=%s\n", S.moonraker, S.apikey);
     snprintf(path, sizeof path, "%s/settings.conf", g_data);
     rc = write_file(path, b.s, b.n);
@@ -815,6 +818,7 @@ typedef struct {
     double z0, z1, z, zstep_mm, zaccel, zvmax;     /* zstep_mm 0: no bass */
     int zdir;
     int k;          /* side of the square: +X +Y -X -Y */
+    int last;       /* direction of the last move, when only one axis plays */
     double old_accel, old_mcr;
     int prepared, print_started;
     int bw[3];      /* configured current bandwidth of X, Y, Z in percent; 0 = not supported */
@@ -899,7 +903,8 @@ static int bed_dir(rig_t *r, double len)
 /* t seconds with the melody at speed v (0 = rest) and the bass taken from q */
 static void add_note(rig_t *r, buf_t *b, double v, double t, bass_t *q)
 {
-    double half = fmin(r->x1 - r->x0, r->y1 - r->y0) / 2, end[BSEG], vz[BSEG], d;
+    double wx = r->x1 - r->x0, wy = r->y1 - r->y0;
+    double half = (S.axis == 1 ? wx : S.axis == 2 ? wy : fmin(wx, wy)) / 2, end[BSEG], vz[BSEG], d;
     int n = 1, i, k, m;
 
     if (v <= 0) {
@@ -919,7 +924,7 @@ static void add_note(rig_t *r, buf_t *b, double v, double t, bass_t *q)
     while (move_len(v, t / n, r->accel) > half)
         n++;
     for (i = 0; i < n; i++) {
-        int y = r->k & 1, dir, zd;
+        int y = S.axis ? S.axis == 2 : r->k & 1, dir, zd;
         double *pos = y ? &r->y : &r->x, lo = y ? r->y0 : r->x0, hi = y ? r->y1 : r->x1;
         double a = r->accel, dz = 0, from = *pos, p0 = 0;
         m = bass_take(q, t / n, end, vz);
@@ -935,9 +940,13 @@ static void add_note(rig_t *r, buf_t *b, double v, double t, bass_t *q)
             p0 = p1;
         }
         zd = dz > 0 ? bed_dir(r, dz) : 0;
-        dir = r->k < 2 ? 1 : -1;
+        dir = S.axis ? (r->last > 0 ? -1 : 1) : r->k < 2 ? 1 : -1;
         if (from + dir * d < lo || from + dir * d > hi)     /* the other way always fits: d <= half the window */
             dir = -dir;
+        /* same way as the note before: stop in between, or the two notes would run together */
+        if (S.axis && dir == r->last)
+            b_str(b, "G4 P1\n");
+        r->last = dir;
         for (k = 0, p0 = 0; k < m; k++) {
             double p1 = pos_at(v, t / n, a, end[k]), ratio = zd ? vz[k] / v : 0;
             *pos = from + dir * p1;
@@ -1660,7 +1669,7 @@ static void h_play(int fd, req_t *r)
 static void h_settings(int fd, req_t *r)
 {
     static const char *KEYS[] = { "x_min", "x_max", "y_min", "y_max", "z_drop", "accel", "vmax", "tempo", "octave",
-                                  "home", "bass", "bass_oct", "loud", "motors_off", "moonraker", "apikey", NULL };
+                                  "home", "bass", "bass_oct", "loud", "motors_off", "axis", "moonraker", "apikey", NULL };
     buf_t b = { 0 };
     if (!strcmp(r->method, "POST")) {
         char v[128];
@@ -1675,7 +1684,7 @@ static void h_settings(int fd, req_t *r)
         }
     }
     b_fmt(&b, "{\"ok\":true,\"x_min\":%g,\"x_max\":%g,\"y_min\":%g,\"y_max\":%g,", S.x_min, S.x_max, S.y_min, S.y_max);
-    b_fmt(&b, "\"loud\":%d,\"motors_off\":%d,", S.loud, S.motors_off);
+    b_fmt(&b, "\"loud\":%d,\"motors_off\":%d,\"axis\":%d,", S.loud, S.motors_off, S.axis);
     b_fmt(&b, "\"z_drop\":%d,\"accel\":%d,\"vmax\":%d,\"tempo\":%d,\"octave\":%d,\"home\":%d,\"bass\":%d,\"bass_oct\":%d,\"mode\":\"%s\",\"moonraker\":",
           S.z_drop, S.accel, S.vmax, S.tempo, S.octave, S.home, S.bass, S.bass_oct, is_tunneled() ? "tunneled" : "soc");
     b_json(&b, S.moonraker);
