@@ -1,0 +1,50 @@
+# OpenCreator Jukebox (oc-jukebox)
+
+Plays melodies with the X/Y motors of the **Flashforge Creator 5 / 5 Pro** running OpenCreator.
+Native C daemon with a web page on port **8794** (Italian / English). No extra packages.
+
+Included, all traditional or public-domain tunes: Jingle Bells, Tu scendi dalle stelle, Astro del ciel (Silent Night),
+We Wish You a Merry Christmas, Deck the Halls, Joy to the World.
+
+## Build
+
+    make clean && make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
+
+The binary goes to `bin/oc-jukebox` (static). It must be there before installing.
+
+## Install
+
+    oc-plugin install /usr/data/oc-jukebox-src      # local folder, or the git URL
+
+Then open `http://<printer>:8794`.
+
+## What it does when you press Play
+
+1. checks that the printer is not printing or busy
+2. `G28`, then lowers the bed by 50 mm and moves to the center of the window
+3. plays: each note is one straight move, consecutive notes turn by 90 degrees (squares), always inside
+   X 50-220, Y 45-205 (Settings; X can never pass 245, because the tool docks are approached from X250)
+4. at the end restores acceleration, minimum cruise ratio and the G-code state
+
+The pitch comes from the speed: `mm/s = Hz * rotation_distance / full_steps_per_rotation`, read from the live Klipper
+config. If a song would need more than the maximum speed it is played an octave lower.
+
+It stops by itself if a print starts, the motors are turned off or something else moves the head.
+Stop takes about 2-3 seconds: the moves already queued in Klipper are finished. For an emergency use the emergency stop.
+
+## Songs
+
+RTTTL text, one song per line: `Name:d=4,o=5,b=120:c,8d,e.,p,2c6`. Import, edit, export and delete them from the page.
+All songs and settings live outside the plugin, in `/usr/data/opencreator/oc-jukebox-data/` (`songs/*.rtttl`,
+`settings.conf`), and survive updates and uninstall. The included songs are copied there once each: if you change or
+delete one, it does not come back.
+
+## Tunneled mode
+
+The daemon stays on the Creator and uses the SBC's Moonraker (`OC_MOONRAKER_URL` from oc-plugin, or the IP in Settings).
+
+## Tests (on a PC)
+
+    gcc -O1 -o test/jb src/oc_jukebox.c -lm && python3 test/run_tests.py test/jb
+
+Use at your own risk: keep the bed clear and your hands out while it plays. License: GPLv3.

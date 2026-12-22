@@ -1,0 +1,20 @@
+{
+  "id": "oc-jukebox",
+  "name": "OpenCreator Jukebox",
+  "version": "1.1.0",
+  "description": "Plays Christmas songs with the X/Y motors. Web page (port 8794) to choose, repeat, import and export melodies in RTTTL format. Native C daemon.",
+  "author": "pappicio",
+  "open_link": "http://opencreatorsoc.local:8794",
+  "startup": [
+    {
+      "name": "oc-jukebox",
+      "exec": "bin/oc-jukebox-service.sh",
+      "type": "service"
+    }
+  ],
+  "scripts": {
+    "install": "install.sh",
+    "update": "install.sh",
+    "uninstall": "uninstall.sh"
+  }
+}
