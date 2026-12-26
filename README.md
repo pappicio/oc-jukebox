@@ -3,6 +3,9 @@
 Plays melodies with the X/Y motors, and a bass line with the bed (Z motor), of the **Flashforge Creator 5 / 5 Pro** running OpenCreator.
 Native C daemon with a web page on port **8794** (Italian / English). No extra packages.
 
+> **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
+> to prints, to property or to people caused by using it.
+
 Included, all traditional or public-domain tunes: Jingle Bells, Tu scendi dalle stelle, Astro del ciel (Silent Night),
 We Wish You a Merry Christmas, Deck the Halls, Joy to the World.
 
