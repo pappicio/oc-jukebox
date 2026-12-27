@@ -3,6 +3,10 @@
   "name": "OpenCreator Jukebox",
   "version": "1.4.2",
   "description": "Plays Christmas songs with the X/Y motors and the bass with the bed. Web page (port 8794) to choose, repeat, import and export melodies in RTTTL format. Native C daemon.",
+  "requires": {
+    "models": ["Creator5", "Creator5Pro"],
+    "modes": ["soc", "sbc"]
+  },
   "author": "pappicio",
   "open_link": "http://opencreatorsoc.local:8794",
   "startup": [
