@@ -18,17 +18,18 @@ LDFLAGS += -static
 endif
 
 TARGET  := bin/oc-jukebox
-SRC     := src/oc_jukebox.c
+SRC     := src/oc_jukebox.c src/screen.c src/happypage.c src/happyscreen.c src/json.c src/util.c
+HDR     := $(wildcard src/*.h)
 
 all: $(TARGET)
 
-$(TARGET): $(SRC)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -lm
+$(TARGET): $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -pthread $(LDFLAGS) -o $@ $(SRC) -lm -lpthread
 	$(STRIP) $@
 	@ls -l $@
 
-native: $(SRC)
-	gcc -Os -Wall -Wextra -Wno-format-truncation -o $(TARGET) $< -lm
+native: $(SRC) $(HDR)
+	gcc -Os -Wall -Wextra -Wno-format-truncation -pthread -o $(TARGET) $(SRC) -lm
 
 clean:
 	rm -f $(TARGET)

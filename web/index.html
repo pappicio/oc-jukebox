@@ -79,6 +79,7 @@ dialog .row{justify-content:flex-end;margin-top:16px}
 </div>
 <p class="hint" data-t="quickH"></p>
 <div id="songs"></div>
+<div id="hsbar" style="margin-top:18px" hidden><label><input type="checkbox" id="hs_on"> <b data-t="hsAdd"></b></label><p class="hint" id="hs_note"></p><div id="hs_items" class="grid"></div></div>
 
 <h2 data-t="impT"></h2>
 <p class="hint" data-t="impH"></p>
@@ -110,7 +111,7 @@ dialog .row{justify-content:flex-end;margin-top:16px}
 
 <script>
 const T={
-it:{repeat:'Ripetizione',rOnce:'Una volta',rOne:'Ripeti il brano',rAll:'Tutte, a ciclo continuo',impT:'Aggiungi melodie',
+it:{hsAdd:'Aggiungi a HappyScreen',hsOff:'Nessuna pagina sullo schermo della stampante.',hsYes:'La pagina Jukebox è sullo schermo della stampante, con le canzoni che spunti qui. Si salva da solo. Sullo schermo ogni canzone chiede un secondo tocco: controlla che il piatto sia libero.',hsStop:'Tasto Stop',hsNext:'Tasto Prossima',repeat:'Ripetizione',rOnce:'Una volta',rOne:'Ripeti il brano',rAll:'Tutte, a ciclo continuo',impT:'Aggiungi melodie',
 impH:'Formato RTTTL, quello delle vecchie suonerie. Un brano per riga: incollali qui o carica un file. Per il basso del piatto aggiungi in fondo :note (ottava 4 se non la scrivi).',add:'Aggiungi',preview:'Ascolta sul PC',cancel:'Annulla',
 file:'Importa file',expAll:'Esporta tutte',set:'Impostazioni',setH:'La testina resta sempre dentro questa zona. I dock dei tool iniziano da X 250.',save:'Salva impostazioni',next:'Prossima',stop:'Ferma',
 play:'Suona',halt:'Ferma ascolto',exp:'Esporta',edit:'Modifica',del:'Elimina',saveSong:'Salva brano',notes:'note',
@@ -118,7 +119,7 @@ idle:'Pronto',checking:'Controllo la stampante',homing:'Home in corso',moving:'A
 qT:'Piatto libero?',qP:'La stampante fa la home, abbassa il piatto, poi muove la testina veloce su X e Y e il piatto su e giù di poco. Controlla che non ci siano pezzi sul piatto e che nessuno abbia le mani dentro.',qY:'Sì, suona',
 dT:'Eliminare il brano?',added:'Aggiunte: ',refused:'Rifiutate: ',saved:'Impostazioni salvate',songSaved:'Brano salvato',noconn:'Il plugin non risponde',target:'Moonraker: ',
 x_min:'X minima (mm)',x_max:'X massima (mm)',y_min:'Y minima (mm)',y_max:'Y massima (mm)',z_drop:'Abbassa il piatto di (mm)',accel:'Accelerazione (mm/s²)',vmax:'Velocità massima (mm/s)',tempo:'Tempo',octave:'Ottave',bass:'Basso (piatto)',bOff:'Spento',bOn:'Acceso',bLow:'Più grave',bHigh:'Più acuto',two:'con basso',axis:'Movimento',aXY:'X e Y',aX:'Solo X',aY:'Solo Y',loud:'Volume',vNorm:'Normale',vLoud:'Alto',motors_off:'Motori spenti alla fine',quickH:'Queste scelte valgono dal prossimo Suona. Se una nota supera la velocità massima, il brano scende di un\'ottava.',home:'Home prima di suonare',moonraker:'IP Moonraker (vuoto = automatico)',apikey:'API key (se serve)',yes:'Sempre',no:'Solo se serve',y:'Sì',n:'No'},
-en:{repeat:'Repeat',rOnce:'Play once',rOne:'Repeat the song',rAll:'All songs, in a loop',impT:'Add melodies',
+en:{hsAdd:'Add to HappyScreen',hsOff:'No page on the printer\'s touchscreen.',hsYes:'The Jukebox page is on the printer\'s touchscreen, with the songs you tick here. It is saved by itself. There a song takes a second tap: check that the bed is clear.',hsStop:'Stop button',hsNext:'Next button',repeat:'Repeat',rOnce:'Play once',rOne:'Repeat the song',rAll:'All songs, in a loop',impT:'Add melodies',
 impH:'RTTTL format, the one of old phone ringtones. One song per line: paste them here or load a file. For the bed bass add :notes at the end (octave 4 if you don\'t write it).',add:'Add',preview:'Listen on this PC',cancel:'Cancel',
 file:'Import file',expAll:'Export all',set:'Settings',setH:'The head always stays inside this area. The tool docks start at X 250.',save:'Save settings',next:'Next',stop:'Stop',
 play:'Play',halt:'Stop listening',exp:'Export',edit:'Edit',del:'Delete',saveSong:'Save song',notes:'notes',
@@ -127,13 +128,13 @@ qT:'Is the bed clear?',qP:'The printer homes, lowers the bed, then moves the hea
 dT:'Delete this song?',added:'Added: ',refused:'Refused: ',saved:'Settings saved',songSaved:'Song saved',noconn:'The plugin does not answer',target:'Moonraker: ',
 x_min:'Minimum X (mm)',x_max:'Maximum X (mm)',y_min:'Minimum Y (mm)',y_max:'Maximum Y (mm)',z_drop:'Lower the bed by (mm)',accel:'Acceleration (mm/s²)',vmax:'Maximum speed (mm/s)',tempo:'Tempo',octave:'Octaves',bass:'Bass (bed)',bOff:'Off',bOn:'On',bLow:'Lower',bHigh:'Higher',two:'with bass',axis:'Movement',aXY:'X and Y',aX:'Only X',aY:'Only Y',loud:'Volume',vNorm:'Normal',vLoud:'Loud',motors_off:'Motors off at the end',quickH:'These choices apply the next time you press Play. If a note needs more than the maximum speed, the song goes down an octave.',home:'Home before playing',moonraker:'Moonraker IP (empty = automatic)',apikey:'API key (if needed)',yes:'Always',no:'Only if needed',y:'Yes',n:'No'}};
 const $=i=>document.getElementById(i),ls={get(k){try{return localStorage.getItem('ocj_'+k)}catch(e){return null}},set(k,v){try{localStorage.setItem('ocj_'+k,v)}catch(e){}}};
-let L,songs=[],st={state:'idle'},editing=null,confirmed=false,set=null,lastErr='',audio=null,hearing=null;
+let hs=null,L,songs=[],st={state:'idle'},editing=null,confirmed=false,set=null,lastErr='',audio=null,hearing=null;
 const bulbs=['#d8433b','#f0bd4f','#58b878','#5aa9e6'];
 $('lights').innerHTML='<path d="M0 6'+Array.from({length:10},(_,i)=>` Q${i*86+43} 34 ${i*86+86} 6`).join('')+'" fill="none" stroke="#35534a" stroke-width="2"/>'+
  Array.from({length:30},(_,i)=>{const u=((i%3)+.5)/3,x=Math.floor(i/3)*86+u*86,y=6+56*u*(1-u);return `<circle cx="${x}" cy="${y+7}" r="5.5" fill="${bulbs[i%4]}"/>`}).join('');
 
 function lang(){const v=$('lang').value;const k=v=='auto'?((navigator.language||'').startsWith('it')?'it':'en'):v;L=T[k];document.documentElement.lang=k;
- document.querySelectorAll('[data-t]').forEach(e=>e.textContent=L[e.dataset.t]);if(editing)$('bAdd').textContent=L.saveSong;draw();drawSet();bar()}
+ document.querySelectorAll('[data-t]').forEach(e=>e.textContent=L[e.dataset.t]);if(editing)$('bAdd').textContent=L.saveSong;draw();drawSet();bar();hsDraw()}
 function msg(t,err){$('msg').textContent=t;$('msg').className='msg'+(err?' err':'');$('msg').hidden=!t}
 async function api(p,body){const o=body===undefined?{}:{method:'POST',headers:{'X-OC-Jukebox':'1'},body};let r;
  try{r=await fetch('api/'+p,o)}catch(e){throw Error(L.noconn)}const j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j}
@@ -175,7 +176,12 @@ function bar(){const on=st.state!='idle';document.body.classList.toggle('playing
  $('prog').firstChild.style.width=(st.state=='playing'&&st.dur?Math.min(100,st.elapsed/st.dur*100):0)+'%';$('bStop').disabled=!on;$('bNext').disabled=st.state!='playing'}
 async function poll(){try{const o=st;st=await api('state');$('ver').textContent=st.version;if(o.state!=st.state||o.song!=st.song)draw();
  if(st.error&&st.error!=lastErr)msg(st.error,1);lastErr=st.error;bar()}catch(e){$('nState').textContent=L.noconn}}
-async function load(){songs=(await api('songs')).songs;draw();bar()}
+async function load(){songs=(await api('songs')).songs;draw();bar();hsLoad()}
+async function hsLoad(){try{hs=await api('screen')}catch(e){hs=null}hsDraw()}
+const hsSet=o=>run(async()=>{try{hs=await api('screen',JSON.stringify(o));hsDraw()}finally{setTimeout(hsLoad,3000)}})();
+function hsDraw(){$('hsbar').hidden=!hs;if(!hs)return;$('hs_on').checked=hs.on;$('hs_note').textContent=hs.on?L.hsYes+(hs.note?' '+hs.note:''):L.hsOff;const b=$('hs_items');b.textContent='';if(!hs.on)return;
+ hs.parts.forEach(p=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.style.width='auto';c.checked=hs.items.includes(p.id);c.onchange=()=>{const o=hs.items.filter(x=>x!=p.id&&hs.parts.some(q=>q.id==x));hsSet({items:c.checked?[...o,p.id]:o})};l.append(c,' '+(p.id=='stop'?L.hsStop:p.id=='next'?L.hsNext:p.text));b.append(l)})}
+$('hs_on').onchange=()=>hsSet({on:$('hs_on').checked});
 function unedit(){editing=null;$('txt').value='';$('bAdd').textContent=L.add;$('bCancel').hidden=true}
 async function imp(t){const r=await api('import',t);const m=[];if(r.added.length)m.push(L.added+r.added.length);if(r.errors.length)m.push(L.refused+r.errors.join(' | '));msg(m.join('. '),r.errors.length);await load();return r}
 $('bAdd').onclick=run(async()=>{if(editing){await api('save?id='+editing,$('txt').value.trim());msg(L.songSaved);unedit();await load()}else{const r=await imp($('txt').value);if(!r.errors.length)$('txt').value=''}});

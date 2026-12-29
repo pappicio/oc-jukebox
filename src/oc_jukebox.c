@@ -44,7 +44,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.4.0"
+#include "screen.h"
+
+#define VERSION     "1.5.0"
 #define DATA_DIR    "/usr/data/opencreator/oc-jukebox-data"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
@@ -691,6 +693,41 @@ static ids_t *list_songs(void)
     }
     qsort(l->id, (size_t)l->n, sizeof l->id[0], cmp_id);
     return l;
+}
+
+/* For screen.c */
+char *jukebox_titles(void)
+{
+    ids_t *l = list_songs();
+    buf_t b = { 0 };
+    int i;
+    b_str(&b, "");
+    for (i = 0; i < l->n; i++) {
+        char *t = song_text(l->id[i]), *p = t, *e;
+        if (!t)
+            continue;
+        while (isspace((unsigned char)*p))
+            p++;
+        e = p + strcspn(p, ":\t\r\n");
+        while (e > p && isspace((unsigned char)e[-1]))
+            e--;
+        if (e - p > 80)                         /* not in the middle of a character */
+            for (e = p + 80; e > p && ((unsigned char)*e & 0xC0) == 0x80; e--)
+                ;
+        *e = 0;
+        b_fmt(&b, "%s\t", l->id[i]);
+        b_str(&b, p);
+        b_str(&b, "\n");
+        free(t);
+    }
+    free(l);
+    return b.s;
+}
+
+int jukebox_moonraker(char *url, size_t sz)
+{
+    snprintf(url, sz, "%s", moon_url());
+    return url[0] ? 0 : -1;
 }
 
 /* Copies the included songs to the data folder, each one only once: songs that the user changed or
@@ -1576,6 +1613,7 @@ static void h_import(int fd, req_t *r)
         b_str(&out, bad.s ? bad.s : "");
         b_str(&out, "]}");
         logmsg("import: %d added, %d refused", added, failed);
+        screen_edited();
         respond_buf(fd, &out);
     }
     b_free(&cur);
@@ -1603,8 +1641,10 @@ static void h_save(int fd, req_t *r)        /* replaces a song */
         song_free(&s);
         if (write_file(path, r->body, r->len))
             respond_err(fd, 500, "cannot save");
-        else
+        else {
+            screen_edited();
             respond_ok(fd);
+        }
     }
 }
 
@@ -1621,6 +1661,7 @@ static void h_delete(int fd, req_t *r)
         respond_err(fd, 404, "song not found");
     else {
         logmsg("deleted %s", id);
+        screen_edited();
         respond_ok(fd);
     }
 }
@@ -1628,7 +1669,7 @@ static void h_delete(int fd, req_t *r)
 static void h_play(int fd, req_t *r)
 {
     char id[80], rep[8], *t;
-    int repeat;
+    int repeat, i;
     param(r->query, "id", id, sizeof id);
     param(r->query, "repeat", rep, sizeof rep);
     repeat = !strcmp(rep, "one") ? REP_ONE : !strcmp(rep, "all") ? REP_ALL : REP_ONCE;
@@ -1651,8 +1692,8 @@ static void h_play(int fd, req_t *r)
     g_child = fork();
     if (g_child == 0) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);       /* the daemon ends: stop and restore the limits */
-        close(g_srv);
-        close(fd);
+        for (i = 3; i < 256; i++)               /* the page, and the connection of the touchscreen */
+            close(i);
         player(id, repeat);
         fflush(stdout);
         _exit(0);
@@ -1696,6 +1737,18 @@ static void h_settings(int fd, req_t *r)
     respond_buf(fd, &b);
 }
 
+static void h_screen(int fd, req_t *r)      /* the page on the touchscreen: what is ticked */
+{
+    int code = 200;
+    char *j = !strcmp(r->method, "POST") ? screen_post(r->body ? r->body : "", r->len, &code) : screen_get();
+    if (!j) {
+        respond_err(fd, 500, "no memory");
+        return;
+    }
+    respond(fd, code, "application/json", "", j, strlen(j));
+    free(j);
+}
+
 static void handle(int fd)
 {
     req_t r;
@@ -1722,6 +1775,7 @@ static void handle(int fd)
         free(d);
     } else if (!strcmp(p, "/api/state")) h_state(fd);
     else if (!strcmp(p, "/api/songs")) h_songs(fd);
+    else if (!strcmp(p, "/api/screen")) h_screen(fd, &r);
     else if (!strcmp(p, "/api/export")) h_export(fd, &r);
     else if (!strcmp(p, "/api/settings")) h_settings(fd, &r);
     else if (post && !strcmp(p, "/api/import")) h_import(fd, &r);
@@ -1790,6 +1844,7 @@ int main(int argc, char **argv)
     }
     logmsg("oc-jukebox " VERSION " on port %d, moonraker %s", g_port, moon_url());
     restore();      /* a previous daemon was killed while playing */
+    screen_start(g_port, g_data, VERSION);
     while (!g_stop) {
         struct pollfd pf = { g_srv, POLLIN, 0 };
         struct timeval tv = { 10, 0 };

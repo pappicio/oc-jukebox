@@ -67,9 +67,22 @@ delete one, it does not come back.
 
 The daemon stays on the Creator and uses the SBC's Moonraker (`OC_MOONRAKER_URL` from oc-plugin, or the IP in Settings).
 
+## On the touchscreen
+
+With [HappyScreen](https://opencreatorcfw.github.io/happyscreen/) 0.8.0 or newer the touchscreen can have a **Jukebox** page. Turn on
+**Add to HappyScreen** in the web page and tick the songs you want there; it is saved at once. It is off until you want it. On the
+screen: **Settings**, **HappyPlugins**, or hold a widget on the home screen and add **Jukebox**.
+
+- One button for each ticked song, and **Next** and **Stop** while one plays. It plays once, with the choices of the web page.
+- **A song takes two taps**, because the head and the bed move: before the second one check that the bed is clear and nobody has their
+  hands inside. Never during a print.
+- It works in SoC and in tunneled mode, through Moonraker: nothing is asked while its page is closed. The API Server of the printer
+  (1.34.0 or newer) puts the page there, and takes it away when it is turned off or the plugin is removed.
+
 ## Tests (on a PC)
 
-    gcc -O1 -o test/jb src/oc_jukebox.c -lm && python3 test/run_tests.py test/jb
+    gcc -O1 -pthread -o test/jb src/*.c -lm && python3 test/run_tests.py test/jb
+    python3 test/test_happyscreen.py test/jb
 
 Use at your own risk: keep the bed clear and your hands out while it plays. License: GPLv3.
 

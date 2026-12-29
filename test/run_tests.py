@@ -33,7 +33,7 @@ def expect(r, bass=0):
         o.append((0 if c == "p" else 440 * 2 ** ((12 * (int(oc) + 1) + SEM[c] + sh - 69) / 12), dur * 60 / int(h["b"])))
     return o
 try:
-    songs = A("api/songs")[1]["songs"]; assert len(songs) == 6, songs
+    songs = A("api/songs")[1]["songs"]; assert len(songs) == 9, len(songs)
     for s, ax in [(s, ax) for ax in (1, 2, 0) for s in songs]:
         A("api/settings", "axis=%d" % ax); F("clear"); assert A("api/play?id=" + s["id"], "")[0] == 200; st = idle(); assert not st["error"], st; l = F("log"); assert not l["err"], l["err"][:3]
         exp = expect(s["rtttl"]); bas = expect(s["rtttl"], 1); got = l["notes"]; i = 0
@@ -84,11 +84,11 @@ try:
     print("ok guards")
     # import / export / edit / delete
     c, r = A("api/import", "\ufeffScala:d=8,o=5,b=120:c,d,e,\r\nf,g\r\nRotta:d=4,o=5,b=100:c,z\nScala:d=8,o=5,b=120:c6\n"); assert r["added"] == ["u-scala", "u-scala_2"] and len(r["errors"]) == 1, r
-    assert A("api/export?id=u-scala")[1].strip() == "Scala:d=8,o=5,b=120:c,d,e,f,g"; allx = A("api/export")[1]; assert len(allx.strip().split("\n")) == 8
+    assert A("api/export?id=u-scala")[1].strip() == "Scala:d=8,o=5,b=120:c,d,e,f,g"; allx = A("api/export")[1]; assert len(allx.strip().split("\n")) == 11
     assert A("api/save?id=u-scala", "S2:d=4,o=5,b=90:c")[0] == 200 and A("api/save?id=b-x", "x")[0] == 400 and A("api/save?id=u-scala", "bad")[0] == 400
     for bad in ("u-../../settings", "b-x", "u-none"): assert A("api/delete?id=" + bad, "")[0] in (400, 404)
     assert A("api/delete?id=u-scala_2", "")[0] == 200 and A("api/import", "")[0] == 400 and A("api/import", "::")[1]["errors"]
-    r = A("api/import", allx)[1]; assert len(r["added"]) == 8 and not r["errors"]
+    r = A("api/import", allx)[1]; assert len(r["added"]) == 11 and not r["errors"]
     assert A("api/play?id=u-jingle_bells", "", False)[0] == 403; print("ok import/export/edit/delete/csrf")
     s = A("api/settings", "x_max=999&accel=nan&tempo=130&home=0")[1]; assert s["x_max"] == 245 and s["accel"] == 8000 and s["tempo"] == 130 and s["home"] == 0
     # player killed, then daemon and player killed: bandwidth restored
