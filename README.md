@@ -9,6 +9,17 @@ Native C daemon with a web page on port **8794** (Italian / English). No extra p
 Included, all traditional or public-domain tunes: Jingle Bells, Tu scendi dalle stelle, Astro del ciel (Silent Night),
 We Wish You a Merry Christmas, Deck the Halls, Joy to the World.
 
+## Printer or SBC?
+
+| Where | Plugin |
+|---|---|
+| **Creator 5** (this one, native C) | `oc-plugin install https://github.com/pappicio/oc-jukebox` |
+| **SBC** (Python, nothing runs on the printer) | `oc-plugin install https://github.com/pappicio/oc-tunneled-jukebox` |
+
+Only one of the two is installed. If an SBC is found this installer asks where, and with 256 MB of memory it proposes the SBC. Both work
+in SoC and in tunneled mode. To move it there: install the other one on the SBC (it copies songs and settings, then stops),
+`oc-plugin remove oc-jukebox` here, and install the other one again.
+
 ## Build
 
     make clean && make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-

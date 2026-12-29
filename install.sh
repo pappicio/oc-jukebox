@@ -3,8 +3,17 @@
 set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 [ -d /usr/data/opencreator ] || { echo "ERROR: oc-jukebox runs on the Creator 5"; exit 1; }
+# one Jukebox is enough: stop if the SBC has its own. An update only says it
+sh "$SCRIPT_DIR/scripts/oc-side.sh" only oc-tunneled-jukebox "OpenCreator Jukebox" 8794 "${1:-}"
+OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the question below
 # Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
-sh "$SCRIPT_DIR/scripts/oc-peer.sh" soc "${1:-}" || true
+OC_PEER_KEEP=1 sh "$SCRIPT_DIR/scripts/oc-peer.sh" soc "${1:-}" || true
+if [ "${1:-}" != --update ]; then
+    # here or on the SBC?
+    OC_SBC_NOTE="The SBC has to stay on" \
+        sh "$SCRIPT_DIR/scripts/oc-side.sh" choose oc-tunneled-jukebox "OpenCreator Jukebox" 8794 --any-size || { rm -f "$OC_PEER_OUT"; exit 1; }
+fi
+rm -f "$OC_PEER_OUT"
 BIN="$SCRIPT_DIR/bin/oc-jukebox"
 [ -f "$BIN" ] || { echo "ERROR: compiled daemon not found: $BIN (build it with make, see README)"; exit 1; }
 "$BIN" --version >/dev/null || { echo "ERROR: $BIN does not run on this printer"; exit 1; }
