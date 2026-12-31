@@ -98,7 +98,7 @@ else
 fi
 if [ "$RC" = 0 ]; then
     say ""
-    if [ "$PORT" = 0 ]; then say "[OK] $NAME is on the SBC."; else say "[OK] $NAME is on the SBC: http://opencreatorsbc.local:$PORT/"; fi
+    if [ "$PORT" = 0 ]; then say "[OK] $NAME is on the SBC."; else say "[OK] $NAME is on the SBC: http://$IP:$PORT/"; fi
     say "Nothing was installed on the printer: the \"not installed\" that oc-plugin writes now is right."
 else
     say "ERROR: $NAME was not installed on the SBC (see above), and not here either."

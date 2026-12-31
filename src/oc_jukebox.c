@@ -46,7 +46,7 @@
 
 #include "screen.h"
 
-#define VERSION     "1.5.0"
+#define VERSION     "1.6.0"
 #define DATA_DIR    "/usr/data/opencreator/oc-jukebox-data"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"

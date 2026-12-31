@@ -9,7 +9,7 @@ BIN="$SCRIPT_DIR/bin/oc-jukebox"
 # one Jukebox is enough: stop if the SBC has its own. An update only says it
 sh "$SCRIPT_DIR/scripts/oc-side.sh" only oc-tunneled-jukebox "OpenCreator Jukebox" 8794 "${1:-}"
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the question below
-# Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
+# Other side (SoC / SBC), API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
 OC_PEER_KEEP=1 sh "$SCRIPT_DIR/scripts/oc-peer.sh" soc "${1:-}" || true
 if [ "${1:-}" != --update ]; then
     # Songs and settings of an installation before this one: while the question is open they can be read from the page, as when the
